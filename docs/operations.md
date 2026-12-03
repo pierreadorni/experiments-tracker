@@ -126,8 +126,10 @@ open-experiment limit, approval envelope and subscription reserves. Saving a dra
 starts nothing; activating the run records the researcher's authorization and creates the
 lead experiment. Pause holds the lead and member turns while jobs and publication
 continue; Resume recomputes the calendar without catching up missed turns; Stop
-ends automatic dispatch and keeps results. The lead's questions arrive in the Inbox
-like any experiment's. Installing the software activates no project.
+ends automatic dispatch and keeps results. Member questions go to the lead for an
+answer. The lead can also approve a member's exact objective within the run's
+authority. The lead's questions for the researcher arrive in the Inbox.
+Installing the software activates no project.
 
 ## Browser and phone
 

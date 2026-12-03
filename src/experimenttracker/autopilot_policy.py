@@ -126,6 +126,7 @@ def update_line(db, run_id, source_id):
         return f"Owner message to the run: {text}"
     lines = {
         "approval": "Member {} requests approval {}; see project_status pending objectives",
+        "question": "Member {} asks question {}; read it in project_status and answer with answer_experiment_question",
         "complete": "Member {} completed",
         "failed": "Member {} research turn {} failed",
         "policy": "Owner revised the Autopilot policy (revision {})",

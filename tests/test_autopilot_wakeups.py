@@ -1,10 +1,13 @@
 """T5.1d: run events wake the Autopilot lead with one debounced ``project_update``."""
 
 import json
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from helpers import seed_saved_contract4
 from scenario import FakeClock
+from test_iteration_autopilot import action as lead_action
 from test_iteration_autopilot import activated, command, policy
 from test_research_wakeups import saved_job
 
@@ -14,7 +17,7 @@ from experimenttracker.autopilot_policy import lead_id
 from experimenttracker.research import settlement, wakeups
 from experimenttracker.research.owner_tool import AskOwnerQuestion, ask_owner
 from experimenttracker.research.session import first_turn, follow_up_turn
-from experimenttracker.store import Store, encode
+from experimenttracker.store import Conflict, Store, encode
 
 
 def settled_lead(runtime, monkeypatch):
@@ -119,6 +122,62 @@ def test_healthy_member_jobs_cost_no_lead_turn(runtime, monkeypatch):
     clock.advance(120)
     assert not updates(store, lead)
     assert follow_up_turn(store, lead) is None
+
+
+@pytest.mark.parametrize("legacy_request", [False, True])
+async def test_lead_answers_member_question_before_the_asking_turn_settles(
+    runtime, monkeypatch, legacy_request
+):
+    service, run = activated(runtime, monkeypatch)
+    store = service.store
+    eid, asking_action = member(service, run)
+    request_id = str(uuid4())
+    question = AskOwnerQuestion(request_id=request_id, question="Which split?", options=["A", "B"])
+    if legacy_request:
+        with monkeypatch.context() as legacy:
+            legacy.setattr("experimenttracker.research.owner_tool.route_member_request", lambda *_: None)
+            ask_owner(store, asking_action, question)
+        service.tick()
+        service.tick()
+    else:
+        ask_owner(store, asking_action, question)
+        assert not store.rows("SELECT * FROM inbox WHERE experiment_id=?", (eid,))
+    assert set(updates(store, lead_id(run["id"]))) == {f"question:{eid}:{request_id}"}
+    assert store.one(
+        "SELECT owner FROM obligations WHERE experiment_id=? AND kind='owner_answer' AND state='open'", (eid,)
+    ) == {"owner": "agent"}
+    identity = lead_action(service, run)
+    (pending,) = service.project_status(run)["pending_questions"]
+    assert pending == {
+        "experiment_id": eid,
+        "question_request_id": request_id,
+        "question": "Which split?",
+        "options": ["A", "B"],
+    }
+    args = {
+        "request_id": str(uuid4()),
+        "experiment_id": eid,
+        "question_request_id": request_id,
+        "answer": "Use split B.",
+    }
+    with pytest.raises(Conflict, match="no longer pending"):
+        service.invoke(identity, "answer_experiment_question", {**args, "question_request_id": str(uuid4())})
+    result = service.invoke(identity, "answer_experiment_question", args)
+    assert service.invoke(identity, "answer_experiment_question", args) == result
+    assert service.project_status(run)["pending_questions"] == []
+    with pytest.raises(Conflict, match="already has an answer"):
+        store.command(
+            uuid4(), "answer", {"pending_request_id": request_id, "answer": "Use split A."}, eid=eid
+        )
+
+    monkeypatch.setattr(settlement, "_commit", AsyncMock())
+    saved = await settlement.complete(
+        runtime[3], asking_action, {"status": "needs_owner", "summary": "Asked.", "next": "Use the answer."}
+    )
+    assert saved["state"] == "completed"
+    follow_up = follow_up_turn(store, eid, now=1_000_060)
+    assert f"Project orchestrator answer to request {request_id}: Use split B." in follow_up["input"]
+    assert follow_up_turn(store, eid, now=1_000_060) is None
 
 
 def test_a_calendar_boundary_wakes_once_per_policy_revision_across_restart(runtime, monkeypatch):

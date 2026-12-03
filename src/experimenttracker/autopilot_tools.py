@@ -35,6 +35,12 @@ class MessageExperiment(Request):
     text: str = Field(min_length=1, max_length=1000)
 
 
+class AnswerExperimentQuestion(Request):
+    experiment_id: UUID
+    question_request_id: UUID
+    answer: str = Field(min_length=1, max_length=1000, description="A reply of at most 1000 UTF-8 bytes.")
+
+
 class ControlExperiment(Request):
     experiment_id: UUID
     operation: Literal["defer", "resume", "abandon"]
@@ -72,15 +78,17 @@ MODELS = {
     "project_status": ProjectStatus,
     "create_experiment": CreateExperiment,
     "message_experiment": MessageExperiment,
+    "answer_experiment_question": AnswerExperimentQuestion,
     "control_experiment": ControlExperiment,
     "request_integration": RequestIntegration,
     "update_document": UpdateDocument,
     "approve_experiment_objective": ApproveObjective,
 }
 DESCRIPTIONS = {
-    "project_status": "Read the run, calendar, members, pending objectives, document versions and member report versions; optionally one document's latest text. Repeating a request_id is the same read.",
+    "project_status": "Read the run, calendar, members, pending questions and objectives, document versions and member report versions; optionally one document's latest text. Repeating a request_id is the same read.",
     "create_experiment": "Delegate one question to a new member experiment within the calendar, open-experiment limit and writing-phase purpose; never submit compute yourself.",
     "message_experiment": "Send bounded steering to one member experiment; it reaches the member's next turn.",
+    "answer_experiment_question": "Answer one member's exact pending question. Use approve_experiment_objective for objective approvals.",
     "control_experiment": "Defer or resume a member separately from owner pauses, or abandon it by exact cancellation when the policy allows.",
     "request_integration": "Queue a member's saved branch for the integration worker; the worker owns any approval and the merge.",
     "update_document": "Publish the next version of one project document from its current base_version, with source references. Numbers need actual project evidence; missing results stay TODO.",

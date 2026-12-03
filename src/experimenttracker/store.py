@@ -1554,25 +1554,26 @@ class Store:
                         request_answer(pending, payload["answer"])
                     except ValueError as exc:
                         raise Conflict(str(exc)) from None
+                    contract4 = exp["contract"].get("execution_contract") == 4
                     if (
-                        exp["contract"].get("execution_contract") == 4
+                        contract4
                         and pending.get("kind") == "approval"
                         and (origin not in ("local", "gateway") or pending.get("answer"))
                     ):
                         raise Conflict("only the owner can decide a research approval once")
-                    before = dict(pending)
-                    pending["answer"] = payload["answer"]
-                    db.execute("UPDATE experiments SET pending_request=? WHERE id=?", (encode(pending), eid))
-                    request_obligations.sync_request(db, eid, before=before)
-                    if exp["contract"].get("execution_contract") == 4 and pending.get("rpc_id") is None:
-                        # A saved contract 4 answer is that experiment's first event
-                        # wake: record it in the answer's own transaction so a restart
-                        # keeps the window next to the answer it debounces.
-                        from .research import wakeups
+                    if contract4 and pending.get("rpc_id") is None:
+                        if pending["method"] == "item/tool/requestUserInput" and pending.get("answer"):
+                            raise Conflict("this research question already has an answer")
+                        from .research.owner_tool import save_answer
 
-                        wakeups.record(
-                            self, eid, wakeups.OWNER_REQUEST_ANSWERED, pending["id"], db=db, now=now
+                        save_answer(self, db, eid, pending, payload["answer"], now=now)
+                    else:
+                        before = dict(pending)
+                        pending["answer"] = payload["answer"]
+                        db.execute(
+                            "UPDATE experiments SET pending_request=? WHERE id=?", (encode(pending), eid)
                         )
+                        request_obligations.sync_request(db, eid, before=before)
                 elif kind == "plan_review":
                     raise Conflict("plan review was retired with contract 3")
                 elif kind == "steer":

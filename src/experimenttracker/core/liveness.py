@@ -31,7 +31,13 @@ _SOURCE_TYPES = frozenset(
 )
 # The owner/kind pairs the source mappers save; another pair is reported, not raised.
 _RESPONSIBILITIES = frozenset(
-    {("agent", "agent_turn"), ("owner", "owner_answer"), ("owner", "owner_approval"), ("external", "job")}
+    {
+        ("agent", "agent_turn"),
+        ("agent", "owner_answer"),
+        ("owner", "owner_answer"),
+        ("owner", "owner_approval"),
+        ("external", "job"),
+    }
     | {("backend", kind) for kind in ("agent_turn", "job", "transfer", "timer", "publication", "reconcile")}
 )
 
@@ -107,6 +113,8 @@ class _Watch:
         if responsibility not in _RESPONSIBILITIES:
             return "unsupported_responsibility"
         if row["owner"] == "agent":
+            if _family(row) == "request":
+                return None if row["target"] in self.saved["requests"] else "source_missing"
             return self._agent_turn(row)
         if row["owner"] == "owner":
             notice = (row["experiment_id"], _NOTICE_BY_KIND[row["kind"]])
@@ -178,7 +186,21 @@ class _Watch:
 
 def _saved_sources(db, rows):
     """Read the saved source row each open obligation of every kind points at."""
+    members = sorted(
+        {row["experiment_id"] for row in rows if row["owner"] == "agent" and _family(row) == "request"}
+    )
+    requests = {
+        f"{row['id']}:{row['request_id']}"
+        for row in db.execute(
+            "SELECT id,json_extract(pending_request,'$.id') AS request_id FROM experiments "
+            "WHERE json_extract(pending_request,'$.respondent')='orchestrator' "
+            "AND json_extract(pending_request,'$.answer') IS NULL "
+            f"AND id IN ({','.join('?' * len(members))})",
+            members,
+        )
+    }
     return {
+        "requests": requests,
         "agent_turn": _by_id(db, "agent_actions", "id", rows, "agent_turn"),
         "job": _by_id(db, "jobs", "intent_id", rows, "job"),
         "transfer": _by_id(db, "execution_transfers", "id", rows, "transfer"),

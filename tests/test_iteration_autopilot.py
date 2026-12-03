@@ -307,6 +307,41 @@ def test_lead_approval_hands_off_and_a_policy_revision_makes_it_stale(runtime, m
         create(service, identity)
 
 
+def test_saved_approval_recovers_a_member_from_the_early_answer_race(runtime, monkeypatch):
+    from experimenttracker.research.owner_tool import AskOwnerQuestion, ask_owner
+    from experimenttracker.research.session import follow_up_turn
+
+    service, run = activated(runtime, monkeypatch)
+    store = service.store
+    lead_action = action(service, run)
+    eid = create(service, lead_action)
+    asking_action = action(service, run, eid)
+    store.update(eid, thread_id="lead-thread")
+    request = AskOwnerQuestion(
+        request_id=uuid4(), question="May it proceed?", kind="approval", objective="Run the CPU check."
+    )
+    ask_owner(store, store.one("SELECT * FROM agent_actions WHERE id=?", (asking_action,)), request)
+    tool(
+        service,
+        lead_action,
+        "approve_experiment_objective",
+        experiment_id=eid,
+        approval_request_id=str(request.request_id),
+        objective=request.objective,
+    )
+    with store.tx() as db:
+        db.execute(
+            "UPDATE agent_actions SET state='failed',error='research turn end rejected: needs_owner needs an open ask_owner' WHERE id=?",
+            (asking_action,),
+        )
+    follow_up = follow_up_turn(store, eid, now=1_000_060)
+    assert "PROJECT ORCHESTRATOR APPROVAL" in follow_up["input"]
+    assert str(request.request_id) in follow_up["input"]
+    assert store.experiment(eid)["pending_request"] is None
+    assert store.one("SELECT state FROM agent_actions WHERE id=?", (asking_action,))["state"] == "failed"
+    assert follow_up_turn(store, eid, now=1_000_060) is None
+
+
 def test_scoped_defer_user_pause_and_cancellation_replay(runtime, monkeypatch):
     service, run = activated(runtime, monkeypatch)
     identity = action(service, run)

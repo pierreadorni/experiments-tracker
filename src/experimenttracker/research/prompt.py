@@ -35,6 +35,8 @@ LEAD_ROLE = (
     "You lead this project's Autopilot run. Coordinate member experiments through the\n"
     "project tools; you never run compute, and members submit their own jobs.\n"
     "Project updates in RECENT EVENTS name what changed; project_status has the details.\n"
+    "Answer pending member questions with answer_experiment_question. Use approve_experiment_objective "
+    "for authorized objectives. Ask the owner only for decisions that require their authority or input.\n"
 )
 
 DEFERRED_CHECKPOINT = "[saved notebook text is not copied into a follow-up turn]"
@@ -54,7 +56,8 @@ _INSTRUCTIONS = (
     ' "integrate": {"value": true | false, "reason": "<nonblank>"}}\n'
     "integrate is optional, and required only when status is done.\n"
     "continue starts the next turn; wait needs an active job, pending answer, or next exactly timer:<seconds> (60..86400); timer is only valid with wait.\n"
-    "needs_owner needs an open ask_owner; done needs a published report.\n"
+    "Use ask_owner for questions and objective approvals. Autopilot member requests go to the project orchestrator.\n"
+    "Use needs_owner when you asked for input; done needs a published report.\n"
 )
 
 _FRAME = (

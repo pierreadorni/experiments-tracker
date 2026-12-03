@@ -122,7 +122,7 @@ RESEARCH_TOOLS = [
     ),
     tool_from_model(
         "ask_owner",
-        "Ask the owner a durable question or request approval for an explicit proposed objective. Only an owner can decide approval. Repeating a request_id with the same input returns the saved state.",
+        "Save a question or request approval for an explicit proposed objective. Autopilot member requests go to the project orchestrator. Repeating a request_id with the same input returns the saved state.",
         AskOwnerQuestion,
     ),
     tool_from_model(

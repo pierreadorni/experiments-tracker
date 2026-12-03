@@ -103,6 +103,26 @@ def _answered_request(db, experiment, source_id):
         raise Conflict("the saved owner request obligation is not satisfied")
 
 
+def settled_answer_predecessor(action, pending):
+    """Resume after the old validation race only from an exact, known turn."""
+    if action["state"] == "completed":
+        return True
+    return bool(
+        action["state"] == "failed"
+        and action["turn_id"]
+        and action["thread_id"]
+        and pending
+        and pending.get("answer")
+        and pending.get("action_id") == action["id"]
+        and pending.get("thread_id") == action["thread_id"]
+        and action["error"]
+        in (
+            "research turn end rejected: needs_owner needs an open ask_owner",
+            "research turn end rejected: wait needs an active job, a pending owner answer, or a validated timer",
+        )
+    )
+
+
 def _orchestrator_approval(store, db, experiment, source_id, predecessor_id):
     """Verify exact orchestrator proof and the turn that asked for this approval."""
     pending = json.loads(experiment["pending_request"]) if experiment["pending_request"] else None
@@ -314,9 +334,9 @@ def consume(store, eid, wakeup_ids, action_id, *, db=None, now=None):
     _pending_research_action(db, eid, action_id)
     experiment = _live_experiment(db, eid)
     predecessor = db.execute(
-        "SELECT id FROM agent_actions WHERE experiment_id=? AND phase=? AND state='completed' "
+        "SELECT id,state,thread_id,turn_id,error FROM agent_actions WHERE experiment_id=? AND phase=? AND id!=? "
         "ORDER BY created_at DESC,rowid DESC LIMIT 1",
-        (eid, PHASE),
+        (eid, PHASE, action_id),
     ).fetchone()
     evidence = []
     for wakeup in ids:
@@ -334,6 +354,7 @@ def consume(store, eid, wakeup_ids, action_id, *, db=None, now=None):
                 or pending.get("id") != saved["source_id"]
                 or pending.get("action_id") != predecessor["id"]
                 or pending.get("answer_source", {}).get("kind") != "orchestrator"
+                or not settled_answer_predecessor(predecessor, pending)
             ):
                 raise Conflict("orchestrator approval has no exact completed requesting predecessor")
             # record() validated current authority transactionally when it saved this

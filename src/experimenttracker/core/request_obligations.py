@@ -49,10 +49,11 @@ def _sync(db, experiment_id, request, project_id, state):
         live_states=_LIVE_STATES,
         satisfied_states=_SATISFIED_STATES,
         abandoned_states=_ABANDONED_STATES,
+        source_transition=request.get("respondent") == "orchestrator",
         experiment_id=experiment_id,
         project_id=project_id,
         kind="owner_answer",
-        owner="owner",
+        owner="agent" if request.get("respondent") == "orchestrator" else "owner",
         wait=f"request:{request['id']}",
     )
 

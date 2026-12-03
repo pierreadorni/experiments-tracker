@@ -221,6 +221,8 @@ export type Experiment = {
     params: unknown;
     expired: boolean;
     answer?: string;
+    respondent?: 'orchestrator';
+    answer_source?: { kind: 'orchestrator' };
   } | null;
   analysis: {
     title: string;

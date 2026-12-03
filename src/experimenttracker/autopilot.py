@@ -636,10 +636,11 @@ class Autopilot:
         return {"versions": {document.name: current + 1}}
 
     def project_status(self, run, document=None):
-        """The lead's bounded read: run status, owner messages, pending objectives and versions."""
+        """The lead's bounded read of run status, owner messages, member requests and versions."""
         result = {
             "status": autopilot_policy.project_status(self.store.db, run["id"]),
             "pending_objectives": [],
+            "pending_questions": [],
             "documents": {
                 row["name"]: row["version"]
                 for row in self.store.rows(
@@ -668,16 +669,33 @@ class Autopilot:
         ]
         for row in self.store.rows(
             "SELECT e.id,e.pending_request FROM experiments e JOIN autopilot_members m "
-            "ON m.experiment_id=e.id WHERE m.run_id=? AND e.pending_request IS NOT NULL LIMIT 20",
+            "ON m.experiment_id=e.id WHERE m.run_id=? AND e.deleted_at IS NULL "
+            "AND e.phase NOT IN ('complete','failed','cancelled') "
+            "AND json_extract(e.contract,'$.execution_contract')=4 "
+            "AND e.pending_request IS NOT NULL "
+            "AND json_extract(e.pending_request,'$.answer') IS NULL "
+            "AND json_extract(e.pending_request,'$.rpc_id') IS NULL "
+            "AND json_extract(e.pending_request,'$.expired') IS NOT 1 "
+            "ORDER BY m.priority DESC,m.created_at,e.id LIMIT 20",
             (run["id"],),
         ):
             pending = json.loads(row["pending_request"])
-            if pending.get("kind") == "approval" and not pending.get("answer"):
+            if pending.get("kind") == "approval":
                 result["pending_objectives"].append(
                     {
                         "experiment_id": row["id"],
                         "approval_request_id": pending["id"],
                         "objective": pending.get("params", {}).get("objective"),
+                    }
+                )
+            elif pending.get("respondent") == "orchestrator":
+                question = pending["params"]["questions"][0]
+                result["pending_questions"].append(
+                    {
+                        "experiment_id": row["id"],
+                        "question_request_id": pending["id"],
+                        "question": question["question"],
+                        "options": question["options"],
                     }
                 )
         if document is not None:
@@ -761,6 +779,8 @@ class Autopilot:
                 eid = str(args.experiment_id)
                 self.owned_member(run, eid)
                 self.store.command(request_id, "steer", {"text": args.text}, eid=eid, origin=author, _db=db)
+            elif name == "answer_experiment_question":
+                self.answer_question(db, run, args, action_id)
             elif name == "request_integration":
                 eid = str(args.experiment_id)
                 self.owned_member(run, eid)
@@ -795,6 +815,39 @@ class Autopilot:
             if name == "approve_experiment_objective":
                 self.hand_off(db, run, result["approval"], action_id)
             return result
+
+    def answer_question(self, db, run, args, action_id):
+        from .research.owner_tool import save_answer
+
+        eid = str(args.experiment_id)
+        self.owned_member(run, eid)
+        exp = self.store.experiment(eid)
+        pending = exp["pending_request"]
+        if (
+            exp["contract"].get("execution_contract") != 4
+            or not pending
+            or pending.get("id") != str(args.question_request_id)
+            or pending.get("respondent") != "orchestrator"
+            or pending.get("kind") == "approval"
+            or pending.get("rpc_id") is not None
+            or pending.get("expired")
+            or pending.get("answer")
+        ):
+            raise Conflict("the member question is no longer pending")
+        answer = args.answer.strip()
+        if not answer or len(answer.encode()) > 1000:
+            raise Conflict("the member question needs a non-empty answer of at most 1000 UTF-8 bytes")
+        save_answer(
+            self.store,
+            db,
+            eid,
+            pending,
+            answer,
+            source={"kind": "orchestrator", "run_id": run["id"], "action_id": action_id},
+        )
+        self.store.emit(
+            db, eid, "orchestrator_question_answered", {"request_id": pending["id"], "action_id": action_id}
+        )
 
     def approve(self, db, run, args, author, action_id):
         eid = str(args.experiment_id)
@@ -847,20 +900,20 @@ class Autopilot:
 
     def hand_off(self, db, run, approval, action_id):
         """Answer the member's pending request from the exact saved proof and wake the member."""
-        from .core import request_obligations
-        from .research import wakeups
         from .research.autopilot_approval import approved
+        from .research.owner_tool import save_answer
 
         eid, request_id = approval["experiment_id"], approval["request_id"]
         if approved(self.store, eid, request_id, approval["objective"], db=db) is None:
             return
-        pending = self.store.experiment(eid)["pending_request"]
-        before = dict(pending)
-        pending["answer"] = "Approved by the project orchestrator."
-        pending["answer_source"] = {"kind": "orchestrator", "run_id": run["id"], "action_id": action_id}
-        db.execute("UPDATE experiments SET pending_request=? WHERE id=?", (encode(pending), eid))
-        request_obligations.sync_request(db, eid, before=before)
-        wakeups.record(self.store, eid, wakeups.ORCHESTRATOR_APPROVAL, request_id, db=db)
+        save_answer(
+            self.store,
+            db,
+            eid,
+            self.store.experiment(eid)["pending_request"],
+            "Approved by the project orchestrator.",
+            source={"kind": "orchestrator", "run_id": run["id"], "action_id": action_id},
+        )
 
     def tick(self, now=None):
         """Calendar boundaries, reports and the deadline wake the lead; none needs inference.
@@ -869,12 +922,38 @@ class Autopilot:
         revision, saved with its lead wakeup, so a restart never wakes it twice.
         """
         now = clock.now() if now is None else now
+        from .core import request_obligations
+        from .research.owner_tool import route_member_request
+
         for run in self.store.rows(
             "SELECT * FROM autopilot_runs WHERE status IN ('active','paused','handoff_ready','handoff_incomplete')"
         ):
             policy = self.policy(run)
             schedule = calendar(policy, now, run["borrowed_percent"])
             with self.store.tx() as db:
+                # Adopt durable questions saved before member routing was introduced.
+                for row in db.execute(
+                    "SELECT e.id,e.pending_request FROM experiments e JOIN autopilot_members m "
+                    "ON m.experiment_id=e.id JOIN agent_actions a "
+                    "ON a.id=json_extract(e.pending_request,'$.action_id') AND a.experiment_id=e.id "
+                    "WHERE m.run_id=? AND e.deleted_at IS NULL AND e.phase NOT IN ('complete','failed','cancelled') "
+                    "AND a.phase='research' AND json_extract(e.contract,'$.execution_contract')=4 "
+                    "AND json_extract(e.pending_request,'$.respondent') IS NULL "
+                    "AND json_extract(e.pending_request,'$.answer') IS NULL "
+                    "AND json_extract(e.pending_request,'$.rpc_id') IS NULL "
+                    "AND json_extract(e.pending_request,'$.expired') IS NOT 1",
+                    (run["id"],),
+                ).fetchall():
+                    pending = json.loads(row["pending_request"])
+                    before = dict(pending)
+                    route_member_request(self.store, db, row["id"], pending)
+                    if pending != before:
+                        db.execute(
+                            "UPDATE experiments SET pending_request=? WHERE id=?",
+                            (encode(pending), row["id"]),
+                        )
+                        request_obligations.sync_request(db, row["id"], before=before)
+                        self.store.emit(db, row["id"], "owner_question_routed", {"request_id": pending["id"]})
                 for phase, boundary in schedule["boundaries"].items():
                     if now < boundary:
                         continue

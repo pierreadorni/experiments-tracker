@@ -132,6 +132,30 @@ def _receipt_event(db, experiment_id, request_id):
     return json.loads(row["payload"]) if row else None
 
 
+def route_member_request(store, db, eid, pending):
+    """Queue the exact durable request for its project's lead, if available."""
+    kind = "approval" if pending.get("kind") == "approval" else "question"
+    if wakeups.member_update(store, db, eid, f"{kind}:{eid}:{pending['id']}"):
+        pending["respondent"] = "orchestrator"
+
+
+def save_answer(store, db, eid, pending, answer, *, source=None, now=None):
+    """Save an answer and its wakeup in the request's transaction."""
+    before = dict(pending)
+    pending["answer"] = answer
+    if source:
+        pending["answer_source"] = source
+    db.execute("UPDATE experiments SET pending_request=? WHERE id=?", (encode(pending), eid))
+    request_obligations.sync_request(db, eid, before=before)
+    if pending.get("rpc_id") is None:
+        event = (
+            wakeups.ORCHESTRATOR_APPROVAL
+            if source and pending.get("kind") == "approval"
+            else wakeups.OWNER_REQUEST_ANSWERED
+        )
+        wakeups.record(store, eid, event, pending["id"], db=db, now=now)
+
+
 def ask_owner(store, expected_action, question):
     """Save one question for the exact saved turn, refusing a changed or frozen state.
 
@@ -208,8 +232,7 @@ def ask_owner(store, expected_action, question):
                     "objective": question.objective,
                 },
             )
-            # A member's approval request wakes its Autopilot lead, debounced with other updates.
-            wakeups.member_update(store, db, experiment["id"], f"approval:{experiment['id']}:{request_id}")
+        route_member_request(store, db, experiment["id"], saved)
         before = request_obligations.saved_pending(db, experiment["id"])
         now = clock.now()
         db.execute(
@@ -217,11 +240,12 @@ def ask_owner(store, expected_action, question):
             (encode(saved), experiment["id"]),
         )
         request_obligations.sync_request(db, experiment["id"], before=before)
-        text = " ".join(f"Owner answer needed: {question.question}".split())
-        db.execute(
-            "INSERT OR IGNORE INTO inbox VALUES(?,?,?,?,?)",
-            (str(uuid4()), experiment["id"], _NOTICE_KIND, text[:2000], now),
-        )
+        if not saved.get("respondent"):
+            text = " ".join(f"Owner answer needed: {question.question}".split())
+            db.execute(
+                "INSERT OR IGNORE INTO inbox VALUES(?,?,?,?,?)",
+                (str(uuid4()), experiment["id"], _NOTICE_KIND, text[:2000], now),
+            )
         store.emit(
             db,
             experiment["id"],

@@ -99,6 +99,17 @@ export function ExperimentDetail(
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const editingTitle = titleDraft?.id === exp.id ? titleDraft : null;
   const titlePending = exp.pending_commands?.some((command) => command.kind === 'edit_title');
+  const pendingRequest = exp.pending_request;
+  const orchestratorRequest = pendingRequest?.respondent === 'orchestrator';
+  const approvalRequest = pendingRequest?.method.includes('Approval');
+  const [ownerOverride, setOwnerOverride] = useState<string | null>(null);
+  const answerPending = exp.pending_commands?.some((command) => command.kind === 'answer');
+  const canAnswer =
+    pendingRequest &&
+    !pendingRequest.expired &&
+    !pendingRequest.answer &&
+    !answerPending &&
+    (!orchestratorRequest || ownerOverride === pendingRequest.id);
   const closeTitleEditor = () => {
     setTitleDraft(null);
     actionsTrigger.current?.focus();
@@ -644,31 +655,37 @@ export function ExperimentDetail(
             )}
             {tab === 'Protocol' && <Protocol exp={exp} />}
           </div>
-          {exp.pending_request && (
+          {pendingRequest && (
             <section className="panel decision">
               <h2>
-                {exp.pending_request.expired
+                {pendingRequest.expired
                   ? 'Expired agent request'
-                  : 'Codex needs your decision'}
+                  : pendingRequest.answer
+                    ? pendingRequest.answer_source?.kind === 'orchestrator'
+                      ? 'Answered by the project orchestrator'
+                      : 'Answer saved'
+                    : answerPending
+                      ? 'Answer queued'
+                      : orchestratorRequest
+                        ? 'Waiting for the project orchestrator'
+                        : 'Codex needs your decision'}
               </h2>
-              <p>
-                {exp.pending_request.expired
-                  ? 'This request belonged to a previous process connection. It cannot be replayed; use the runbook to reconcile the saved action.'
-                  : 'Answer this request to continue the current turn.'}
-              </p>
+              {pendingRequest.expired && (
+                <p>Use the runbook to reconcile this request from a previous connection.</p>
+              )}
               {exp.contract?.execution_contract === 4 ? (
                 <div className="research-decision-summary">
-                  {researchRequestQuestion(exp.pending_request.params) && (
-                    <p>{researchRequestQuestion(exp.pending_request.params)}</p>
+                  {researchRequestQuestion(pendingRequest.params) && (
+                    <p>{researchRequestQuestion(pendingRequest.params)}</p>
                   )}
-                  {typeof (exp.pending_request.params as { objective?: unknown })?.objective ===
+                  {typeof (pendingRequest.params as { objective?: unknown })?.objective ===
                     'string' && (
                     <p>
                       <strong>Proposed objective:</strong>{' '}
-                      {(exp.pending_request.params as { objective: string }).objective}
+                      {(pendingRequest.params as { objective: string }).objective}
                     </p>
                   )}
-                  {exp.pending_request.method.includes('Approval') && (
+                  {approvalRequest && !pendingRequest.answer && (
                     <p className="muted">
                       This decision applies only to the exact request and proposed objective shown
                       above.
@@ -676,15 +693,25 @@ export function ExperimentDetail(
                   )}
                 </div>
               ) : (
-                <pre>{JSON.stringify(exp.pending_request.params, null, 2)}</pre>
+                <pre>{JSON.stringify(pendingRequest.params, null, 2)}</pre>
               )}
-              {!exp.pending_request.expired && (
+              {orchestratorRequest &&
+                approvalRequest &&
+                !pendingRequest.expired &&
+                !pendingRequest.answer &&
+                !answerPending &&
+                ownerOverride !== pendingRequest.id && (
+                  <button type="button" onClick={() => setOwnerOverride(pendingRequest.id)}>
+                    Review as owner
+                  </button>
+                )}
+              {canAnswer && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     void act(async () => {
                       await send('answer', experimentKey(exp.id), {
-                        pending_request_id: exp.pending_request!.id,
+                        pending_request_id: pendingRequest.id,
                         answer,
                       });
                       setAnswer('');
@@ -692,12 +719,11 @@ export function ExperimentDetail(
                   }}
                 >
                   <label htmlFor="answer">
-                    {exp.pending_request.method.includes('Approval')
+                    {approvalRequest
                       ? 'Decision: accept, decline, or cancel'
                       : 'Your answer (multiple questions: JSON keyed by question ID)'}
                   </label>
-                  {exp.contract?.execution_contract === 4 &&
-                  exp.pending_request.method.includes('Approval') ? (
+                  {exp.contract?.execution_contract === 4 && approvalRequest ? (
                     <div className="plan-actions">
                       {(['accept', 'decline', 'cancel'] as const).map((decision) => (
                         <button
@@ -708,7 +734,7 @@ export function ExperimentDetail(
                           onClick={() =>
                             void act(async () => {
                               await send('answer', experimentKey(exp.id), {
-                                pending_request_id: exp.pending_request!.id,
+                                pending_request_id: pendingRequest.id,
                                 answer: decision,
                               });
                             })

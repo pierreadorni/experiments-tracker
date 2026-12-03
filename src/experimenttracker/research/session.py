@@ -26,9 +26,6 @@ from .prompt import DEFERRED_CHECKPOINT, turn_prompt
 
 _TERMINAL_PHASES = frozenset({"complete", "failed", "cancelled"})
 _RESEARCH_PHASE = "research"
-# Only a completed turn precedes a follow-up: a running or uncertain one is never
-# retried, and a failed one needs the owner, not another turn.
-_SETTLED_STATES = frozenset({"completed"})
 _TERMINAL_ACTION_STATES = frozenset({"completed", "failed", "cancelled"})
 
 
@@ -68,18 +65,22 @@ def _saved_experiment(db, eid):
     return experiment
 
 
-def _settled_predecessor(db, eid):
+def _settled_predecessor(db, experiment):
     """The latest saved research action when all earlier turns are terminal."""
     rows = db.execute(
-        "SELECT id,state,result,thread_id,turn_id FROM agent_actions WHERE experiment_id=? AND phase=? "
+        "SELECT id,state,result,error,thread_id,turn_id FROM agent_actions WHERE experiment_id=? AND phase=? "
         "ORDER BY created_at DESC,rowid DESC",
-        (eid, _RESEARCH_PHASE),
+        (experiment["id"], _RESEARCH_PHASE),
     ).fetchall()
-    if not rows or rows[0]["state"] not in _SETTLED_STATES:
+    if not rows:
         return None
     if any(row["state"] not in _TERMINAL_ACTION_STATES for row in rows[1:]):
         return None
-    return dict(rows[0])
+    predecessor = dict(rows[0])
+    pending = experiment["pending_request"]
+    if wakeups.settled_answer_predecessor(predecessor, json.loads(pending) if pending else None):
+        return predecessor
+    return None
 
 
 def _saved_answer(experiment, predecessor):
@@ -97,12 +98,15 @@ def _saved_answer(experiment, predecessor):
 
 
 def _answer_line(pending, answer):
-    """One prompt line naming the saved question and the owner's exact answer."""
+    """One prompt line naming the saved question and its attributed answer."""
+    if (pending.get("answer_source") or {}).get("kind") == "orchestrator":
+        return f"Project orchestrator answer to request {pending['id']}: {answer}"
     questions = (pending.get("params") or {}).get("questions") or []
     question = questions[0].get("question") if questions else None
-    if not isinstance(question, str) or not question.strip():
-        return f"Owner answer to request {pending['id']}: {answer}"
-    return f"Owner answer to {question.strip()}: {answer}"
+    subject = (
+        question.strip() if isinstance(question, str) and question.strip() else f"request {pending['id']}"
+    )
+    return f"Owner answer to {subject}: {answer}"
 
 
 def first_turn(store, eid):
@@ -279,7 +283,7 @@ def follow_up_turn(store, eid, *, now=None):
         experiment = _saved_experiment(db, eid)
         if experiment is None:
             return None
-        predecessor = _settled_predecessor(db, eid)
+        predecessor = _settled_predecessor(db, experiment)
         if predecessor is None:
             return None
         events, bind = _job_events(db, experiment, predecessor, due)
@@ -292,7 +296,7 @@ def follow_up_turn(store, eid, *, now=None):
             source = pending.get("answer_source") or {}
             event_kind = (
                 wakeups.ORCHESTRATOR_APPROVAL
-                if source.get("kind") == "orchestrator"
+                if source.get("kind") == "orchestrator" and pending.get("kind") == "approval"
                 else wakeups.OWNER_REQUEST_ANSWERED
             )
             answer_ids = [

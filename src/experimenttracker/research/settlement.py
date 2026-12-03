@@ -83,33 +83,41 @@ def _turn_identity(action, recovered_turn_id):
     return saved
 
 
-def _open_question(db, experiment):
-    """True when a saved owner request also has its open owner obligation."""
+def _request_evidence(db, experiment, action_id):
+    """A request may be answered while its asking turn is still settling."""
     pending = experiment["pending_request"]
     if not (
         isinstance(pending, dict)
         and isinstance(pending.get("id"), str)
         and pending["id"]
         and not pending.get("expired")
-        and not pending.get("answer")
     ):
         return False
     row = db.execute(
-        "SELECT 1 FROM obligations WHERE experiment_id=? AND state='open' AND owner='owner' "
-        "AND kind IN ('owner_answer','owner_approval') AND target=? LIMIT 1",
+        "SELECT state FROM obligations WHERE experiment_id=? AND owner IN ('owner','agent') "
+        "AND kind IN ('owner_answer','owner_approval') AND target=? "
+        "AND state IN ('open','satisfied') LIMIT 1",
         (experiment["id"], f"{experiment['id']}:{pending['id']}"),
     ).fetchone()
-    return row is not None
+    if row is None:
+        return False
+    if not pending.get("answer"):
+        return row["state"] == "open"
+    return (
+        row["state"] == "satisfied"
+        and pending.get("rpc_id") is None
+        and pending.get("action_id") == action_id
+    )
 
 
-def _evidence(db, experiment, *, timer=False):
+def _evidence(db, experiment, action_id, *, timer=False):
     """Observe the saved conditions C7 requires, including an explicitly parsed timer."""
     eid = experiment["id"]
     active = db.execute(
         "SELECT 1 FROM jobs WHERE experiment_id=? AND state IN (?,?,?) LIMIT 1",
         (eid, *_ACTIVE_JOB_STATES),
     ).fetchone()
-    question = _open_question(db, experiment)
+    question = _request_evidence(db, experiment, action_id)
     report = db.execute(
         "SELECT 1 FROM report_versions WHERE experiment_id=? AND state='ready' LIMIT 1", (eid,)
     ).fetchone()
@@ -122,11 +130,11 @@ def _evidence(db, experiment, *, timer=False):
     )
 
 
-def _validate_saved_end(db, turn, experiment):
+def _validate_saved_end(db, turn, experiment, action_id):
     delay = timer_delay(turn.next)
     if delay is not None and turn.status != "wait":
         raise ValueError("timer is valid only with status wait")
-    evidence = _evidence(db, experiment, timer=delay is not None)
+    evidence = _evidence(db, experiment, action_id, timer=delay is not None)
     validate_turn_end(turn, evidence)
     if turn.status == "done" and (
         evidence.active_jobs
@@ -228,7 +236,7 @@ def _settle(store, expected, *, turn_id, state, result, error, turn=None):
                 if experiment["thread_id"] != expected["thread_id"]:
                     raise NeedsAttention("saved experiment thread changed during the turn commit")
                 try:
-                    _validate_saved_end(db, turn, experiment)
+                    _validate_saved_end(db, turn, experiment, expected["id"])
                 except ValueError as exc:
                     raise NeedsAttention(
                         f"saved research evidence changed during the turn commit: {exc}"
@@ -303,7 +311,7 @@ async def complete(workflow, expected_action, raw_result, *, recovered_turn_id=N
         )
     try:
         with store.tx() as db:
-            _validate_saved_end(db, turn, _experiment_in_tx(db, experiment["id"]))
+            _validate_saved_end(db, turn, _experiment_in_tx(db, experiment["id"]), expected["id"])
     except ValueError as exc:
         return _settle(
             store,

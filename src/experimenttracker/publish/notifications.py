@@ -56,6 +56,8 @@ def _status(exp):
         and not request.get("answer")
         and phase not in ("failed", "cancelled")
     ):
+        if request.get("respondent") == "orchestrator":
+            return "Waiting for project orchestrator", False, request["id"]
         return "Your response is needed", True, request["id"]
     if phase == "complete":
         ready = [r["version"] for r in exp.get("report_versions") or [] if r["state"] == "ready"]
