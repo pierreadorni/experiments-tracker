@@ -185,6 +185,49 @@ async def test_only_the_saved_experiment_thread_is_resumed(runtime, tmp_path, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("writer_restarted", [False, True])
+async def test_follow_up_uses_the_process_that_loaded_its_thread(
+    runtime, tmp_path, monkeypatch, writer_restarted
+):
+    store, _, _, workflow = runtime
+    _, eid, _, action = research_setup(runtime, tmp_path, monkeypatch)
+    primary = scripted(workflow, ScriptedAgent())
+    workflow.agent_pool.primary.agent_ready = False
+    workflow.config.codex.max_sessions = 2
+    writer = ScriptedAgent()
+    slot = workflow.agent_pool.add_slot(writer)
+    slot.agent_ready = True
+    dispatcher = ResearchDispatch(workflow, completion([]))
+
+    await dispatcher.advance()
+    workflow.agent_pool.admit()
+    await slot.agent_task
+    slot.agent_task = None
+    workflow._action_state(action["id"], "completed", result={"status": "continue"})
+    follow_up = follow_up_turn(store, eid)
+    assert follow_up["thread_id"] == "thread-1"
+
+    workflow.agent_pool.primary.agent_ready = True
+    slot.agent_ready = False
+    await dispatcher.advance()
+    workflow.agent_pool.admit()
+    assert workflow.agent_pool.primary.agent_task is None
+    assert saved_action(store, follow_up["id"])["state"] == "pending"
+
+    if writer_restarted:
+        writer.start_count += 1
+    slot.agent_ready = True
+    await dispatcher.advance()
+    workflow.agent_pool.admit()
+    chosen = workflow.agent_pool.primary if writer_restarted else slot
+    await chosen.agent_task
+    assert chosen.agent.sessions[-1][0] == "thread-1"
+    assert len(primary.sessions) == int(writer_restarted)
+    assert len(writer.sessions) == 1 + int(not writer_restarted)
+    assert saved_action(store, follow_up["id"])["attempts"] == 1
+
+
+@pytest.mark.asyncio
 async def test_follow_up_dispatch_seeds_the_latest_checkpoint_without_persisting_the_prompt(
     runtime, tmp_path, monkeypatch
 ):

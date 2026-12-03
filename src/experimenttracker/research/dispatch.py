@@ -180,6 +180,7 @@ class ResearchDispatch:
                 raise NeedsAttention("the session did not return the expected research thread")
             if rotate and resumed == thread_id:
                 raise NeedsAttention("research rotation did not return a new thread")
+            self.workflow.agent_pool.remember_research_thread(slot, resumed)
             # The session is another await, so verify the exact worktree and thread again.
             if (
                 Path(await self.workflow.finish_threaded(self.workflow.workspaces.branch_checkout, eid))

@@ -165,6 +165,7 @@ class AgentPool:
         self.slots = [AgentSlot(index=0, agent=agent, workflow=workflow)]
         self.reservations = {}
         self.answers = {}
+        self.research_threads = {}
         # Prepared turns of the current selection round; never a persistent queue.
         self.proposals = []
         # Shutdown closes the transports and later the store; a task that ends then
@@ -345,7 +346,17 @@ class AgentPool:
 
     def free_connection(self, proposal):
         """The proposal's first slot that no live claim or task occupies."""
+        thread = proposal.row.get("thread_id")
+        affinity = self.research_threads.get(thread) if proposal.row.get("phase") == "research" else None
+        if affinity is not None:
+            owner = self.slot(affinity.slot)
+            if owner is None or self.connection(owner, owner.agent.start_count) != affinity:
+                # The process that loaded this thread is gone. A new process can resume it.
+                self.research_threads.pop(thread, None)
+                affinity = None
         for slot in proposal.connections:
+            if affinity is not None and slot.index != affinity.slot:
+                continue
             if not slot.agent_ready or slot.agent_task is not None:
                 continue
             claimed = any(
@@ -355,6 +366,10 @@ class AgentPool:
             if not claimed:
                 return slot
         return None
+
+    def remember_research_thread(self, slot, thread):
+        """A loaded thread keeps its writer for the life of this App Server process."""
+        self.research_threads[thread] = self.connection(slot, slot.agent.start_count)
 
     def owner_free(self, owner):
         """A live claim or a saved unsettled row keeps its owner's next turn out.
