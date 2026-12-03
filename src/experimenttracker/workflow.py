@@ -940,16 +940,17 @@ class Workflow:
         if not choice:
             return
         self.queue_title_turns(choice)
+        if not self.agent_ready:
+            return
         for action in self.store.rows(
             "SELECT * FROM agent_actions WHERE phase='summarize_title' AND state='pending' ORDER BY created_at"
         ):
-            exp = self.store.experiment(action["experiment_id"])
-            if not self.title_runnable(exp):
-                continue
+            eid = action["experiment_id"]
+            exp = self.store.experiment(eid)
             if not self.title_applicable(exp, action, dispatch=True) or exp["pause_agent"]:
                 continue
-            if not self.agent_ready or not self.agent_pool.quota(eid=exp["id"]).admitted:
-                return
+            if self.research.service.authority(eid, "title") or not self.agent_pool.quota(eid=eid).admitted:
+                continue
             saved = json.loads(action["input"])
             if not saved.get("model"):
                 saved.update(model=choice[0], effort=choice[1])
@@ -964,11 +965,10 @@ class Workflow:
                 role="title",
                 source_table="agent_actions",
                 row=action,
-                owner=experiment_owner(exp["id"]),
+                owner=experiment_owner(eid),
                 priority=TITLE_PRIORITY,
                 any_lane=True,
             )
-            return
         for row in self.store.rows(
             "SELECT id FROM experiments WHERE recipe_id='agent_experiment_v1' AND deleted_at IS NULL "
             "AND phase='preparing' ORDER BY created_at"

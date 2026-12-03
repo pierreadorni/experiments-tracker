@@ -121,3 +121,62 @@ async def test_no_title_turn_is_queued_without_a_small_model(runtime, config, tm
     _, _, receipt = create(store)
     await workflow.advance_title()
     assert store.rows("SELECT * FROM agent_actions WHERE experiment_id=?", (receipt["experiment_id"],)) == []
+
+
+@pytest.mark.parametrize("hold", ["quota", "authority", "busy_owner"])
+async def test_older_title_request_does_not_block_an_eligible_experiment(
+    runtime, config, tmp_path, monkeypatch, hold
+):
+    from types import SimpleNamespace
+
+    from test_research_create import create, git_project
+
+    from experimenttracker.agent_pool import experiment_owner
+
+    store, _, agent, workflow = runtime
+    git_project(config, store, tmp_path, research_loop=True)
+    _, _, older = create(store)
+    _, _, newer = create(store)
+    older_id, newer_id = older["experiment_id"], newer["experiment_id"]
+    monkeypatch.setattr(
+        agent,
+        "models",
+        [{"id": "gpt-6-luna", "name": "GPT-6 Luna", "reasoning_efforts": ["low"]}],
+    )
+    monkeypatch.setattr(
+        workflow.research.service,
+        "quota",
+        lambda gate, eid=None: SimpleNamespace(admitted=not (hold == "quota" and eid == older_id)),
+    )
+    monkeypatch.setattr(
+        workflow.research.service,
+        "authority",
+        lambda eid, phase: "autopilot_paused" if hold == "authority" and eid == older_id else None,
+    )
+    if hold == "busy_owner":
+        monkeypatch.setattr(
+            workflow.agent_pool, "owner_free", lambda owner: owner != experiment_owner(older_id)
+        )
+
+    launched = []
+
+    async def dispatch(action, slot):
+        assert workflow.agent_pool.quota(eid=action["experiment_id"]).admitted
+        assert not workflow.research.service.authority(action["experiment_id"], "title")
+        launched.append(action["experiment_id"])
+
+    monkeypatch.setattr(workflow, "dispatch_title", dispatch)
+    workflow.agent_ready = True
+
+    await workflow.advance_title()
+    workflow.agent_pool.admit()
+    if workflow.agent_task:
+        await workflow.agent_task
+
+    assert launched == [newer_id]
+    assert (
+        store.one(
+            "SELECT state FROM agent_actions WHERE experiment_id=? AND phase='summarize_title'", (older_id,)
+        )["state"]
+        == "pending"
+    )
