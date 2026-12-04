@@ -267,19 +267,20 @@ class RemoteSlurmScheduler(SlurmScheduler):
             return self.layout
         settings = self.settings
         if not settings.remote_project:
-            raise ResourceUnavailable(
-                "Set the project's Jean Zay remote folder and rsync commands before compute"
-            )
+            raise ResourceUnavailable("Set the project's Jean Zay remote folder before compute")
         # Shell expands only the three accepted directory variables; no arbitrary evaluation.
+        # The saved route keeps the absolute expansion: rsync and sbatch never see `$WORK`.
         expression = settings.remote_project
         if expression.startswith("$"):
             variable, suffix = expression[1:].split("/", 1)
             base = await self.remote_command("printenv", variable)
-            if not base.startswith("/"):
+            if not base.startswith("/") or not base.rstrip("/") or "\n" in base:
                 raise ResourceUnavailable(f"Jean Zay {variable} is unavailable in the login environment")
             expression = base.rstrip("/") + "/" + suffix
-        if not expression.startswith("/"):
-            raise ResourceUnavailable("Remote project must resolve to an absolute path")
+        from .research.remote_route import remote_base_matches
+
+        if not remote_base_matches(settings, expression):
+            raise ResourceUnavailable("Remote project must resolve to an absolute folder without '..'")
         prefix = (
             expression.rstrip("/")
             + "/.experimenttracker/executions/"

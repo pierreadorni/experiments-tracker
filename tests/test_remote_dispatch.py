@@ -465,3 +465,73 @@ async def test_remote_chain_gates_on_the_saved_parent_job_id_in_one_turn(runtime
     }
     parent_wrapper = Path(layouts[parent["intent_id"]]["remote_run"], "c4-source", "job.sh").read_text()  # noqa: ASYNC240
     assert "EXPERIMENT_DEPENDENCIES" not in parent_wrapper
+
+
+@pytest.mark.asyncio
+async def test_work_variable_project_submits_observes_and_delivers_on_the_expanded_path(
+    runtime, tmp_path, monkeypatch
+):
+    """A saved ``$WORK/...`` folder routes every remote effect through its login-node expansion."""
+    store, _, _, workflow = runtime
+    _, eid, action, request = setup_request(workflow, tmp_path)
+    request["result_file"] = "results/result.json"
+    Path(workflow.workspaces.branch_checkout(eid), "comparison.py").write_text(  # noqa: ASYNC240
+        "import json, os\nfrom pathlib import Path\n"
+        "Path(os.environ['EXPERIMENT_ROOT'], 'results').mkdir(exist_ok=True)\n"
+        "Path(os.environ['EXPERIMENT_ROOT'], 'results/result.json').write_text(json.dumps({'metrics': []}))\n"
+    )
+    store.command(
+        uuid4(), "answer", {"pending_request_id": request["approval_request_id"], "answer": "accept"}, eid=eid
+    )
+    workflow.config.mode = "live"
+    work = tmp_path / "lustre" / "fswork" / "projects" / "rech" / "abc" / "uxyz"
+    # The scripted login node answers `printenv WORK` from this process environment.
+    monkeypatch.setenv("WORK", str(work) + "/")
+    contract = store.experiment(eid)["contract"]
+    contract["execution"] = {
+        "context": "jean-zay",
+        "ssh_host": "jz",
+        "remote_project": "$WORK/anyup-rs",
+        "accounting_lag_seconds": 60,
+        "poll_seconds": 600,
+    }
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET contract=? WHERE id=?", (json.dumps(contract), eid))
+    fake_clock(monkeypatch)
+    machines = Machines(monkeypatch, store)
+    workflow.agent_pool.claim(
+        role="research",
+        source_table="agent_actions",
+        row=action,
+        owner=("experiment", eid),
+        slot=workflow.agent_pool.primary,
+    )
+
+    sent = await workflow.controller.call(eid, "submit_job", request)
+
+    assert sent["state"] == "submitted" and sent["job_id"] == "101"
+    job = store.one("SELECT * FROM jobs WHERE intent_id=?", (request["request_id"],))
+    execution = json.loads(job["execution_manifest"])["execution"]
+    assert execution["settings"]["remote_project"] == "$WORK/anyup-rs"
+    layout = execution["layout"]
+    assert layout["remote_base"] == f"{work}/anyup-rs"
+    assert layout["remote_run"].startswith(f"{work}/anyup-rs/.experimenttracker/executions/{eid}/")
+    # Only the login-node expansion names the variable; staging, rsync and sbatch use the path.
+    effects = [" ".join(call) for call in machines.calls if "printenv" not in call[-1]]
+    assert effects and not any("$WORK" in effect for effect in effects)
+    assert any(call[0] == "rsync" and call[-1].startswith(f"jz:{work}/anyup-rs/") for call in machines.calls)
+    sbatch = [call[-1] for call in machines.calls if call[0] == "ssh" and "sbatch" in call[-1]]
+    command = shlex.split(sbatch[-1])[2]
+    if "; done; " in command:
+        command = command.split("; done; ", 1)[1]
+    argv = shlex.split(command)
+    assert argv[argv.index("--chdir") + 1] == layout["remote_run"]
+    assert argv[-1] == layout["remote_run"] + "/c4-source/job.sh"
+
+    workflow.remote_reads.clear()
+    await job_observe.observe_remote(workflow, store.experiment(eid), job)
+    settled = store.one("SELECT * FROM jobs WHERE intent_id=?", (request["request_id"],))
+    assert settled["state"] == "complete", settled["error"]
+    download = next(call for call in machines.calls if call[0] == "rsync" and "--max-size=10m" in call)
+    assert download[-2] == f"jz:{layout['remote_run']}/results/result.json"
+    assert json.loads(Path(job["execution_root"], "results/result.json").read_text()) == {"metrics": []}  # noqa: ASYNC240
