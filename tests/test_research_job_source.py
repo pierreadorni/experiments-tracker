@@ -531,3 +531,56 @@ async def test_prepare_remote_resolves_per_intent_jean_zay_route_without_dispatc
     with pytest.raises(ValueError, match="non-terminal parent"):
         await remote_scheduler.stage_research_source(job)
     assert len(remote_calls) == remote_count and len(rsync_calls) == 2
+
+
+def _approved_preparation(store, workflow, tmp_path):
+    repo, eid, action, request = setup_request(workflow, tmp_path)
+    store.command(
+        uuid4(), "answer", {"pending_request_id": request["approval_request_id"], "answer": "accept"}, eid=eid
+    )
+    worktree = Path(workflow.workspaces.branch_checkout(eid))
+    (worktree / "comparison.py").write_text("print('first')\n")
+    first = prepare(workflow, eid, action, request)
+    (worktree / "comparison.py").write_text("print('second')\n")
+    return repo, eid, action, request, first
+
+
+def test_claimed_retry_replaces_an_unsaved_preparation_and_its_stale_pin(runtime, tmp_path):
+    store, scheduler, _, workflow = runtime
+    repo, eid, action, request, first = _approved_preparation(store, workflow, tmp_path)
+    intent = request["request_id"]
+    workflow.submissions_in_flight.add(intent)
+    try:
+        second = prepare(workflow, eid, action, request)
+    finally:
+        workflow.submissions_in_flight.discard(intent)
+    assert second.root == first.root and second.commit != first.commit
+    assert git(repo, "rev-parse", f"refs/et/jobs/{intent}").decode().strip() == second.commit
+    assert (second.source / "comparison.py").read_text() == "print('second')\n"
+    assert scheduler.submissions == 0
+
+
+@pytest.mark.parametrize("evidence", ["job", "event", "foreign_file"])
+def test_saved_or_used_preparation_root_is_never_cleared(runtime, tmp_path, evidence):
+    store, scheduler, _, workflow = runtime
+    repo, eid, action, request, first = _approved_preparation(store, workflow, tmp_path)
+    intent = request["request_id"]
+    if evidence == "job":
+        save(workflow, eid, action, request, first.prepared)
+        # A settled row passes admission, so only the saved-intent check stands guard.
+        with store.tx() as db:
+            db.execute("UPDATE jobs SET state='failed' WHERE intent_id=?", (intent,))
+    elif evidence == "event":
+        with store.tx() as db:
+            store.emit(db, eid, "submission_intent", {"intent_id": intent, "commit": first.commit})
+    else:
+        (first.root / "result.json").write_text("{}")
+    workflow.submissions_in_flight.add(intent)
+    try:
+        with pytest.raises(WorkspaceUnavailable, match="saved job intent|does not create"):
+            prepare(workflow, eid, action, request)
+    finally:
+        workflow.submissions_in_flight.discard(intent)
+    assert (first.root / "job.sh").is_file() and (first.root / "source" / "comparison.py").is_file()
+    assert git(repo, "rev-parse", f"refs/et/jobs/{intent}").decode().strip() == first.commit
+    assert scheduler.submissions == 0

@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import stat
 from pathlib import Path
+from uuid import uuid4
 
 from pydantic import Field
 
@@ -118,12 +120,81 @@ class PreparedSource(StrictModel):
     execution: dict | None = None
 
 
+# Top-level entries prepare() creates; anything else means the root was used.
+_PREPARED_ENTRIES = frozenset({"source", "job.sh", "inputs"})
+
+
+def _saved_intent_evidence(db, experiment_id, intent, root):
+    """Any durable trace that this intent was saved, staged or sent."""
+    transfers = [
+        hashlib.sha256(f"{experiment_id}:{intent}:{suffix}".encode()).hexdigest()
+        for suffix in ("c4-source", "c4-result")
+    ]
+    checks = (
+        ("SELECT 1 FROM jobs WHERE intent_id=?", (intent,)),
+        ("SELECT 1 FROM stages WHERE id=?", ("research-" + intent,)),
+        ("SELECT 1 FROM events WHERE json_extract(payload,'$.intent_id')=? LIMIT 1", (intent,)),
+        (
+            "SELECT 1 FROM execution_transfers WHERE id IN (?,?) "
+            "OR json_extract(payload,'$.layout.local_run')=? LIMIT 1",
+            (*transfers, str(root)),
+        ),
+        ("SELECT 1 FROM obligations WHERE id LIKE ? LIMIT 1", (f"%:{intent}:%",)),
+    )
+    return any(db.execute(query, params).fetchone() for query, params in checks)
+
+
+def discard_unsaved_preparation(workflow, experiment_id, intent):
+    """Clear a refused preparation's root and pin when the intent was provably never saved.
+
+    A refusal between preparation and ``job_intent.save`` leaves ``attempts/<intent>``
+    and ``refs/et/jobs/<intent>`` behind without a job row; nothing is staged or sent
+    before that row exists, so a retry of the same request may prepare afresh. Any
+    saved trace of the intent, or a root holding files preparation does not create,
+    keeps the root and pin untouched and refuses. Returns whether anything was cleared.
+    """
+    attempts = Path(workflow.projects.base_root(experiment_id)) / "attempts"
+    root = attempts / intent
+    commit = workflow.workspaces.job_pin(experiment_id, intent)
+    occupied = root.exists() or root.is_symlink()
+    if not occupied and commit is None:
+        return False
+    with workflow.store.tx() as db:
+        if _saved_intent_evidence(db, experiment_id, intent, root):
+            raise WorkspaceUnavailable("The job preparation root belongs to a saved job intent")
+    if occupied:
+        if (
+            root.is_symlink()
+            or not root.is_dir()
+            or attempts.resolve() != attempts
+            or not all(
+                entry.name in _PREPARED_ENTRIES or entry.name.startswith(".export-")
+                for entry in root.iterdir()
+            )
+        ):
+            raise WorkspaceUnavailable(
+                "The job preparation root is already occupied by files preparation does not create"
+            )
+        discarded = attempts / f".discarded-{intent}-{uuid4().hex}"
+        root.rename(discarded)
+        for folder, _, _ in os.walk(discarded):
+            Path(folder).chmod(0o700)
+        shutil.rmtree(discarded)
+    if commit is not None:
+        workflow.workspaces.unpin_job_commit(experiment_id, intent, commit)
+    return True
+
+
 def prepare(workflow, experiment_id, action, request, *, remote_source=False):
     """Commit, pin and export one approved source and create its argv-safe script."""
     request = preflight(workflow, experiment_id, action, request, remote_source=remote_source)
     intent = str(request.request_id)
     # Admission precedes all filesystem/Git effects, including path inspection.
     root = Path(workflow.projects.base_root(experiment_id)) / "attempts" / intent
+    if intent in getattr(workflow, "submissions_in_flight", ()):
+        # Only the dispatcher holding this intent's in-flight claim may clear what an
+        # earlier refused preparation left before any intent was saved.
+        discard_unsaved_preparation(workflow, experiment_id, intent)
     if root.exists() or root.is_symlink():
         raise WorkspaceUnavailable("The job preparation root is already occupied")
     branch = workflow.workspaces.branch(experiment_id)
