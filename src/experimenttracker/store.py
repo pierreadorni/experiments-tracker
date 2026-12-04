@@ -698,11 +698,14 @@ class Store:
             if observation_error and job["state"] in ("submitting", "submitted"):
                 job["error"] = observation_error
             job.pop("execution_root", None)
-            manifest = job.pop("execution_manifest", None)
-            if all_revisions:
-                commit = (json.loads(manifest) if manifest else {}).get("commit")
-                if _exact_commit(commit):
-                    job["commit"] = commit
+            manifest = json.loads(job.pop("execution_manifest", None) or "{}") or {}
+            if all_revisions and _exact_commit(manifest.get("commit")):
+                job["commit"] = manifest["commit"]
+            request = manifest.get("research_request")
+            if isinstance(request, dict):
+                # A contract 4 job's owner-facing name: its label, else its required slug name.
+                label = request.get("label") or request.get("name")
+                job["label"] = label[:80] if isinstance(label, str) else None
             job["resources"] = json.loads(job["resources"])
             job["progress"] = json.loads(job["progress"]) if job.get("progress") else None
             job["tensorboard"] = json.loads(job["tensorboard"]) if job.get("tensorboard") else None
@@ -714,6 +717,10 @@ class Store:
             # Expose only validated turn-end fields and checkpoint metadata; never the
             # saved action result or private checkpoint Markdown.
             result["research_turns"] = []
+            # The view holds the latest 50 turns; the count tells the owner how many exist.
+            result["research_turn_count"] = self.one(
+                "SELECT COUNT(*) AS n FROM agent_actions WHERE experiment_id=? AND phase='research'", (eid,)
+            )["n"]
             for action in self.rows(
                 "SELECT id,state,result,created_at,updated_at FROM ("
                 "SELECT id,state,result,created_at,updated_at,rowid FROM agent_actions "

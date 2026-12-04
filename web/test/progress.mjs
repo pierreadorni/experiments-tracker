@@ -12,6 +12,9 @@ import {
   experimentStatus,
   repairProgress,
   selectiveRepair,
+  researchJobLabel,
+  researchJobGroups,
+  researchTurnStatus,
 } from '../src/progress.ts';
 const stage = { id: 'fit', state: 'running' };
 const job = {
@@ -489,4 +492,56 @@ test('repair timeline selects the current attempt regardless of job array order'
     jobs: [{ ...job, attempt: 1, state: 'complete' }],
   };
   assert.equal(stageJob(reused, { ...currentStage, state: 'complete' }), reused.jobs[0]);
+});
+
+test('research jobs show a readable name, never an intent UUID', () => {
+  const uuid = '3f1c9a4e-2b7d-4c1a-9e8f-0a1b2c3d4e5f';
+  const base = { ...job, stage_id: `research-${uuid}`, intent_id: uuid };
+  assert.equal(
+    researchJobLabel({ ...base, label: 'baseline B · train · seed 1' }),
+    'baseline B · train · seed 1',
+  );
+  assert.equal(researchJobLabel(base), 'Job 42');
+  assert.equal(researchJobLabel({ ...base, job_id: null }), 'Job awaiting scheduler ID');
+  assert.equal(researchJobLabel({ ...job, stage_id: 'fit' }), 'fit');
+});
+
+test('research jobs group active work first and sort each group by recency', () => {
+  const make = (id, state, scheduler_state, times = {}) => ({
+    ...job,
+    intent_id: id,
+    state,
+    scheduler_state,
+    created_at: 100,
+    ...times,
+  });
+  const { active, finished, counts } = researchJobGroups([
+    make('done-old', 'complete', 'COMPLETED', { ended_at: 200 }),
+    make('queued', 'submitted', 'PENDING', { created_at: 300 }),
+    make('running-old', 'submitted', 'RUNNING', { started_at: 150 }),
+    make('failed-new', 'failed', 'FAILED', { ended_at: 400 }),
+    make('running-new', 'submitted', 'RUNNING', { started_at: 250 }),
+    make('submitting', 'submitting', null, { created_at: 500 }),
+    make('cancelled', 'cancelled', 'CANCELLED', { ended_at: 300 }),
+  ]);
+  assert.deepEqual(
+    active.map((j) => j.intent_id),
+    ['running-new', 'running-old', 'submitting', 'queued'],
+  );
+  assert.deepEqual(
+    finished.map((j) => j.intent_id),
+    ['failed-new', 'cancelled', 'done-old'],
+  );
+  assert.deepEqual(counts, { running: 2, queued: 2, done: 1, failed: 2 });
+});
+
+test('research turn status reads as plain language', () => {
+  const turn = { id: 't', created_at: 1, updated_at: 1 };
+  assert.equal(researchTurnStatus({ ...turn, state: 'running' }).text, 'Agent working');
+  assert.deepEqual(researchTurnStatus({ ...turn, state: 'completed', status: 'needs_owner' }), {
+    text: 'Waiting for you',
+    tone: 'held',
+  });
+  assert.equal(researchTurnStatus({ ...turn, state: 'completed', status: 'done' }).tone, 'success');
+  assert.equal(researchTurnStatus({ ...turn, state: 'failed' }).tone, 'danger');
 });

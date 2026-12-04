@@ -899,8 +899,11 @@ progress::-moz-progress-bar {
 .progress-view {
   max-width: 900px;
 }
+.research-progress > .panel {
+  padding: 28px 0;
+}
 .research-progress > .panel + .panel {
-  margin-top: 16px;
+  border-top: 1px solid var(--line);
 }
 .research-turns {
   list-style: none;
@@ -913,22 +916,168 @@ progress::-moz-progress-bar {
 }
 .research-turns li:first-child {
   border-top: 0;
+  padding-top: 0;
 }
-.research-turns p {
-  white-space: pre-wrap;
-}
-.research-turns small {
+.research-turn-heading {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 8px;
+}
+.research-turn-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.research-turn-time {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
+  margin-left: auto;
 }
-.research-job {
+.research-turn-next {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.research-progress > .research-now {
+  padding-top: 24px;
+}
+.research-job-counts {
   display: flex;
-  align-items: center;
-  gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 0;
+  gap: 6px 18px;
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 14px 0 0;
   border-top: 1px solid var(--line);
+}
+.research-job-counts .badge.running {
+  color: var(--warning-text, #89692f);
+}
+.research-job-counts .badge.running .dot {
+  background: var(--warning-dot, #b89550);
+}
+.research-job-counts .badge.done {
+  color: var(--accent);
+}
+.research-job-counts .badge.done .dot {
+  background: var(--success, #6c8255);
+}
+.research-job-counts .badge.failed {
+  color: var(--danger, #a64c3b);
+}
+.research-job-counts .badge.failed .dot {
+  background: var(--danger, #a64c3b);
+}
+.research-meta-line {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+.research-meta-line .text-button {
+  font-size: inherit;
+}
+.research-job-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.research-job-item {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.research-job-item:first-child {
+  padding-top: 4px;
+}
+.research-job-item.compact {
+  padding: 12px 0;
+}
+.research-job-head {
+  display: grid;
+  grid-template-columns: 29px minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 16px;
+}
+.research-job-head strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 16px;
+  font-weight: 500;
+}
+.research-job-item.compact .research-job-head strong {
+  font-size: 15px;
+}
+.research-job-timing {
+  font-size: 14px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.research-job-item.running .stage-state {
+  background: var(--focus, #eeefe3);
+  color: var(--success, #708052);
+}
+.research-job-item.queued .stage-state {
+  color: var(--warning-text, #a38650);
+}
+.research-job-item.done .stage-state {
+  color: var(--success, #6b8051);
+  background: var(--focus, #e9ecdf);
+}
+.research-job-item.failed .stage-state,
+.research-job-item.failed .research-job-timing {
+  color: var(--danger, #a64c3b);
+}
+.research-job-item.failed {
+  border-left: 3px solid var(--danger, #a64c3b);
+  padding-left: 10px;
+  background: var(--danger-background, #f8eae4);
+}
+.research-job-item.cancelled {
+  border-left: 0;
+  padding-left: 0;
+  background: none;
+}
+.research-job-item.cancelled .stage-state,
+.research-job-item.cancelled .research-job-timing {
+  color: var(--muted);
+}
+.research-job-meta {
+  margin: 4px 0 0 45px;
+  overflow-wrap: anywhere;
+}
+.research-job-item .tensorboard-previews,
+.research-job-item .research-job-curves {
+  margin: 8px 0 0 45px;
+}
+.research-job-curves .tensorboard-previews {
+  margin: 0;
+}
+.research-finished {
+  margin-top: 18px;
+}
+.research-finished > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 500;
+  padding: 12px 0;
+}
+.research-history-toggle {
+  margin-top: 8px;
+  min-height: 36px;
+}
+.decision.needs-you {
+  border: 0;
+  border-left: 3px solid var(--accent);
+  padding: 22px 20px;
+  margin: 8px 0 20px;
+  border-radius: 0 8px 8px 0;
+  background: var(--hover, #edeee5);
+}
+.decision.needs-you .research-decision-summary {
+  background: var(--surface, #faf9f6);
 }
 .research-decision-summary {
   margin: 18px 0;
@@ -1229,8 +1378,7 @@ progress::-moz-progress-bar {
   margin-bottom: 8px;
 }
 .research-job-progress {
-  flex-basis: 100%;
-  margin: 0;
+  margin: 12px 0 0 45px;
 }
 .stage-progress.stale progress {
   opacity: 0.5;
@@ -2114,6 +2262,30 @@ progress::-moz-progress-bar {
   }
   .stage-progress {
     margin-left: 41px;
+  }
+  .research-job-head {
+    grid-template-columns: 29px minmax(0, 1fr);
+    gap: 4px 10px;
+  }
+  .research-job-timing {
+    grid-column: 2;
+    font-size: 12px;
+  }
+  .research-job-meta,
+  .research-job-progress,
+  .research-job-item .tensorboard-previews,
+  .research-job-item .research-job-curves {
+    margin-left: 39px;
+  }
+  .research-job-curves .tensorboard-previews {
+    margin-left: 0;
+  }
+  .research-turn-time {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+  .decision.needs-you {
+    padding: 18px 14px;
   }
   .stage-activity li {
     flex-wrap: wrap;

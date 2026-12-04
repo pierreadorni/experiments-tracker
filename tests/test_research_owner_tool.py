@@ -109,6 +109,7 @@ def test_contract_four_projection_exposes_turn_and_checkpoint_metadata_only(runt
             )
     bounded = store.projection(eid)
     assert len(bounded["research_turns"]) == 50
+    assert bounded["research_turn_count"] == 56
     assert bounded["research_turns"][0]["id"] == "research-05"
     assert all("summary" not in turn for turn in bounded["research_turns"])
     assert "failed raw secret" not in encode(bounded)
@@ -345,3 +346,35 @@ def test_the_question_schema_is_strict_and_bounded():
     for value in invalid:
         with pytest.raises(ValidationError):
             AskOwnerQuestion.model_validate(value)
+
+
+def test_contract_four_projection_names_jobs_without_intent_ids(runtime):
+    store, _, _, _ = runtime
+    eid, _ = make_turn(store)
+    requests = {
+        "labelled": {"name": "fit", "label": "baseline B · train · seed 1"},
+        "named": {"name": "fit-seed-2"},
+        "legacy": None,
+    }
+    with store.tx() as db:
+        for intent, request in requests.items():
+            db.execute(
+                "INSERT INTO stages(experiment_id,id,updated_at) VALUES(?,?,1)", (eid, "research-" + intent)
+            )
+            db.execute(
+                "INSERT INTO jobs(intent_id,experiment_id,stage_id,attempt,state,job_id,script_hash,resources,"
+                "snapshot_hash,created_at,execution_manifest) VALUES(?,?,?,1,'submitted','42','h','{}','s',1,?)",
+                (
+                    intent,
+                    eid,
+                    "research-" + intent,
+                    encode({"executor": "slurm", **({"research_request": request} if request else {})}),
+                ),
+            )
+
+    jobs = {job["intent_id"]: job for job in public_projection(store.projection(eid))["jobs"]}
+
+    assert jobs["labelled"]["label"] == "baseline B · train · seed 1"
+    assert jobs["named"]["label"] == "fit-seed-2"
+    assert "label" not in jobs["legacy"]
+    assert all("execution_manifest" not in job for job in jobs.values())

@@ -110,6 +110,12 @@ export function ExperimentDetail(
     !pendingRequest.answer &&
     !answerPending &&
     (!orchestratorRequest || ownerOverride === pendingRequest.id);
+  const needsYou =
+    pendingRequest &&
+    !pendingRequest.expired &&
+    !pendingRequest.answer &&
+    !answerPending &&
+    !orchestratorRequest;
   const closeTitleEditor = () => {
     setTitleDraft(null);
     actionsTrigger.current?.focus();
@@ -361,6 +367,115 @@ export function ExperimentDetail(
         className={`experiment-workspace ${conversationOpen && exp.phase === 'complete' ? 'with-conversation' : ''}`}
       >
         <div className="experiment-pane">
+          {pendingRequest && (
+            <section
+              className={`panel decision ${needsYou ? 'needs-you' : ''}`}
+              aria-labelledby="pending-request-heading"
+            >
+              <h2 id="pending-request-heading">
+                {pendingRequest.expired
+                  ? 'Expired agent request'
+                  : pendingRequest.answer
+                    ? pendingRequest.answer_source?.kind === 'orchestrator'
+                      ? 'Answered by the project orchestrator'
+                      : 'Answer saved'
+                    : answerPending
+                      ? 'Answer queued'
+                      : orchestratorRequest
+                        ? 'Waiting for the project orchestrator'
+                        : 'Codex needs your decision'}
+              </h2>
+              {pendingRequest.expired && (
+                <p>Use the runbook to reconcile this request from a previous connection.</p>
+              )}
+              {exp.contract?.execution_contract === 4 ? (
+                <div className="research-decision-summary">
+                  {researchRequestQuestion(pendingRequest.params) && (
+                    <p>{researchRequestQuestion(pendingRequest.params)}</p>
+                  )}
+                  {typeof (pendingRequest.params as { objective?: unknown })?.objective ===
+                    'string' && (
+                    <p>
+                      <strong>Proposed objective:</strong>{' '}
+                      {(pendingRequest.params as { objective: string }).objective}
+                    </p>
+                  )}
+                  {approvalRequest && !pendingRequest.answer && (
+                    <p className="muted">
+                      This decision applies only to the exact request and proposed objective shown
+                      above.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <pre>{JSON.stringify(pendingRequest.params, null, 2)}</pre>
+              )}
+              {orchestratorRequest &&
+                approvalRequest &&
+                !pendingRequest.expired &&
+                !pendingRequest.answer &&
+                !answerPending &&
+                ownerOverride !== pendingRequest.id && (
+                  <button type="button" onClick={() => setOwnerOverride(pendingRequest.id)}>
+                    Review as owner
+                  </button>
+                )}
+              {canAnswer && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void act(async () => {
+                      await send('answer', experimentKey(exp.id), {
+                        pending_request_id: pendingRequest.id,
+                        answer,
+                      });
+                      setAnswer('');
+                    });
+                  }}
+                >
+                  <label htmlFor="answer">
+                    {approvalRequest
+                      ? 'Decision: accept, decline, or cancel'
+                      : 'Your answer (multiple questions: JSON keyed by question ID)'}
+                  </label>
+                  {exp.contract?.execution_contract === 4 && approvalRequest ? (
+                    <div className="plan-actions">
+                      {(['accept', 'decline', 'cancel'] as const).map((decision) => (
+                        <button
+                          className={decision === 'accept' ? 'primary' : undefined}
+                          type="button"
+                          key={decision}
+                          disabled={busy}
+                          onClick={() =>
+                            void act(async () => {
+                              await send('answer', experimentKey(exp.id), {
+                                pending_request_id: pendingRequest.id,
+                                answer: decision,
+                              });
+                            })
+                          }
+                        >
+                          {decision[0].toUpperCase() + decision.slice(1)}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        id="answer"
+                        value={answer}
+                        onChange={(e) => setAnswer(e.target.value)}
+                        required
+                      />
+                      <button className="primary" disabled={busy}>
+                        Send answer
+                      </button>
+                    </>
+                  )}
+                </form>
+              )}
+            </section>
+          )}
           <div className="tabbar">
             <div
               className="tabs"
@@ -426,7 +541,7 @@ export function ExperimentDetail(
           </div>
           <div role="tabpanel" aria-labelledby={`tab-${tab}`}>
             {tab === 'Progress' && exp.contract?.execution_contract === 4 && (
-              <ResearchProgress exp={exp} />
+              <ResearchProgress exp={exp} onOpenReport={() => setTab('Report')} />
             )}
             {tab === 'Progress' && exp.contract?.execution_contract !== 4 && (
               <div className="progress-view">
@@ -655,112 +770,6 @@ export function ExperimentDetail(
             )}
             {tab === 'Protocol' && <Protocol exp={exp} />}
           </div>
-          {pendingRequest && (
-            <section className="panel decision">
-              <h2>
-                {pendingRequest.expired
-                  ? 'Expired agent request'
-                  : pendingRequest.answer
-                    ? pendingRequest.answer_source?.kind === 'orchestrator'
-                      ? 'Answered by the project orchestrator'
-                      : 'Answer saved'
-                    : answerPending
-                      ? 'Answer queued'
-                      : orchestratorRequest
-                        ? 'Waiting for the project orchestrator'
-                        : 'Codex needs your decision'}
-              </h2>
-              {pendingRequest.expired && (
-                <p>Use the runbook to reconcile this request from a previous connection.</p>
-              )}
-              {exp.contract?.execution_contract === 4 ? (
-                <div className="research-decision-summary">
-                  {researchRequestQuestion(pendingRequest.params) && (
-                    <p>{researchRequestQuestion(pendingRequest.params)}</p>
-                  )}
-                  {typeof (pendingRequest.params as { objective?: unknown })?.objective ===
-                    'string' && (
-                    <p>
-                      <strong>Proposed objective:</strong>{' '}
-                      {(pendingRequest.params as { objective: string }).objective}
-                    </p>
-                  )}
-                  {approvalRequest && !pendingRequest.answer && (
-                    <p className="muted">
-                      This decision applies only to the exact request and proposed objective shown
-                      above.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <pre>{JSON.stringify(pendingRequest.params, null, 2)}</pre>
-              )}
-              {orchestratorRequest &&
-                approvalRequest &&
-                !pendingRequest.expired &&
-                !pendingRequest.answer &&
-                !answerPending &&
-                ownerOverride !== pendingRequest.id && (
-                  <button type="button" onClick={() => setOwnerOverride(pendingRequest.id)}>
-                    Review as owner
-                  </button>
-                )}
-              {canAnswer && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void act(async () => {
-                      await send('answer', experimentKey(exp.id), {
-                        pending_request_id: pendingRequest.id,
-                        answer,
-                      });
-                      setAnswer('');
-                    });
-                  }}
-                >
-                  <label htmlFor="answer">
-                    {approvalRequest
-                      ? 'Decision: accept, decline, or cancel'
-                      : 'Your answer (multiple questions: JSON keyed by question ID)'}
-                  </label>
-                  {exp.contract?.execution_contract === 4 && approvalRequest ? (
-                    <div className="plan-actions">
-                      {(['accept', 'decline', 'cancel'] as const).map((decision) => (
-                        <button
-                          className={decision === 'accept' ? 'primary' : undefined}
-                          type="button"
-                          key={decision}
-                          disabled={busy}
-                          onClick={() =>
-                            void act(async () => {
-                              await send('answer', experimentKey(exp.id), {
-                                pending_request_id: pendingRequest.id,
-                                answer: decision,
-                              });
-                            })
-                          }
-                        >
-                          {decision[0].toUpperCase() + decision.slice(1)}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <>
-                      <input
-                        id="answer"
-                        value={answer}
-                        onChange={(e) => setAnswer(e.target.value)}
-                        required
-                      />
-                      <button className="primary" disabled={busy}>
-                        Send answer
-                      </button>
-                    </>
-                  )}
-                </form>
-              )}
-            </section>
-          )}
         </div>
         {exp.phase === 'complete' && (
           <Conversation

@@ -110,6 +110,7 @@ class _ScriptedDemoAgent:
                     "approval_request_id": self.approval_id,
                     "objective": OBJECTIVE,
                     "name": "synthetic-c4-measurement",
+                    "label": "Synthetic CPU measurement",
                     "command": [
                         "python3",
                         "-c",
