@@ -660,9 +660,20 @@ class CurveSeries(StrictModel):
 
 
 class ReportBlock(StrictModel):
-    kind: Literal["heading", "paragraph", "table", "figure", "metric_plot", "curve_plot"]
+    kind: Literal["heading", "paragraph", "table", "figure", "metric_plot", "curve_plot"] = Field(
+        description=(
+            "heading: a section title in text. paragraph: one plain-text paragraph in text. table: "
+            "columns and rows of text or registered-metric cells. metric_plot: a chart of registered "
+            "metrics. curve_plot: curves from a registered JSON record array. figure: a registered "
+            "image in artifact_id. Tables, plots and figures need a caption; plots and figures need alt."
+        )
+    )
     text: str | None = Field(default=None, max_length=6000)
-    evidence_ids: list[str] = Field(default_factory=list, max_length=10)
+    evidence_ids: list[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description="IDs of the registered evidence supporting this block, shown as source links.",
+    )
     caption: str | None = Field(default=None, max_length=1500)
     alt: str | None = Field(default=None, max_length=500)
     artifact_id: str | None = None
@@ -707,9 +718,15 @@ class ReportBlock(StrictModel):
 
 class ReportDocument(StrictModel):
     schema_version: Literal[1] = 1
-    title: str = Field(min_length=1, max_length=200)
-    standfirst: str = Field(min_length=1, max_length=2000)
-    blocks: list[ReportBlock] = Field(min_length=1)
+    title: str = Field(
+        min_length=1, max_length=200, description="A descriptive title a reader new to the work understands."
+    )
+    standfirst: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Lead summary: the question and the main findings with their key numbers.",
+    )
+    blocks: list[ReportBlock] = Field(min_length=1, description="The ordered body of the report.")
 
 
 class PresentCommand(StrictModel):

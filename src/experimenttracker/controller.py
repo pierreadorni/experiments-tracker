@@ -82,6 +82,27 @@ TOOLS = [
     ),
 ]
 
+# Report authoring guidance travels with the tool, so it reaches the agent whenever it
+# writes a report without adding to every bounded turn prompt.
+UPDATE_REPORT_DESCRIPTION = (
+    "Queue one new working report version from saved evidence. Returns the version and state; the "
+    "existing report runner builds and publishes it. Each version is the whole document. Repeating a "
+    "request_id with the same document adopts the saved version.\n"
+    "Write for a researcher who has not followed this experiment: the report must stand alone. The "
+    "standfirst states the question and the main findings with their key numbers. Then use heading and "
+    "paragraph blocks for: question and motivation; setup in plain language (data, models, training and "
+    "evaluation protocol, seeds, compute); results; interpretation; limitations and threats to validity; "
+    "next steps. Define acronyms and internal run or variant names at first use. Never refer to turns, "
+    "job or intent IDs, tool calls, checkpoints or earlier conversation (such as 'as discussed').\n"
+    "Cite evidence for every key claim: evidence_ids take artifact_id values from register_result or "
+    "register_figure receipts. Show quantitative results in at least one figure: a metric_plot of "
+    "registered metrics, or a figure block for an image you rendered (for example with Matplotlib) and "
+    "saved with register_figure. Use a table for exact numbers. Each caption says what is shown, the "
+    "units, the data and what averages or error bars measure. Keep claims proportionate to the evidence "
+    "and separate measurements from explanations. Text is shown as plain text, not Markdown or LaTeX: "
+    "one paragraph per block."
+)
+
 # Contract 4 advertises only research tools, never the stage-engine tools.
 RESEARCH_TOOLS = [
     tool_from_model(
@@ -115,11 +136,7 @@ RESEARCH_TOOLS = [
         "Save one private, versioned research checkpoint for this turn. Returns only the version receipt; the Markdown is never published. Repeating a request_id with identical Markdown adopts the saved checkpoint.",
         SaveCheckpoint,
     ),
-    tool_from_model(
-        "update_report",
-        "Queue one new working report version from saved evidence. Returns the version and state; the existing report runner builds and publishes it. Repeating a request_id with the same document adopts the saved version.",
-        UpdateReport,
-    ),
+    tool_from_model("update_report", UPDATE_REPORT_DESCRIPTION, UpdateReport),
     tool_from_model(
         "ask_owner",
         "Save a question or request approval for an explicit proposed objective. Autopilot member requests go to the project orchestrator. Repeating a request_id with the same input returns the saved state.",
