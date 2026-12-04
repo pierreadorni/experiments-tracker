@@ -6,10 +6,12 @@ non-empty read-back identity that no other action owns and the exact saved dispa
 prompt hash, so a thread's older turn with identical scientific input is never
 accepted. The read goes through the pool's read slot and the result goes only to
 ``research.settlement.complete``: this module never dispatches, retries or continues
-a turn and never validates a contract 3 stage result.
+a turn and never validates a contract 3 stage result. A turn the runtime reports
+interrupted or failed is a known outcome (``TerminalTurnError``) and settles as failed
+there; an unknown or unreadable turn raises and its saved row stays uncertain.
 """
 
-from ..codex_client import NeedsAttention
+from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from . import settlement
 
@@ -84,10 +86,16 @@ async def reconcile(workflow, action, *, turn_id=None):
     slot = workflow.agent_pool.read_slot(reservation)
     if slot is None:
         raise NeedsAttention("no configured connection can read the saved research thread")
-    if prompt_hash is None:
-        result = await slot.agent.read_turn(expected["thread_id"], exact)
-    else:
-        result = await slot.agent.read_turn(expected["thread_id"], exact, expected_prompt_hash=prompt_hash)
+    try:
+        if prompt_hash is None:
+            result = await slot.agent.read_turn(expected["thread_id"], exact)
+        else:
+            result = await slot.agent.read_turn(
+                expected["thread_id"], exact, expected_prompt_hash=prompt_hash
+            )
+    except TerminalTurnError as exc:
+        # The exact turn is terminal without a result; settlement records that failure.
+        result = exc
     settled = await settlement.complete(
         workflow,
         expected,

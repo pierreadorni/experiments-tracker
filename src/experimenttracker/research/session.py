@@ -13,6 +13,13 @@ only into the bounded prompt, which the projection never publishes, and no answe
 text is emitted in an event. The private checkpoint Markdown is deliberately not
 inlined into the saved action input, so the saved action record carries neither
 notebook text nor a copy of it.
+
+A turn the runtime confirmed interrupted or failed (``wakeups.interrupted_turn``) is
+also a settled predecessor: its thread resumes with one event line naming the
+interruption, alongside any due evidence. The new turn is a fresh action with its own
+prompt, never a replay of the interrupted one; tool calls carry request IDs, so a
+call the interrupted turn already made is never applied twice. Dispatch admits it
+only under fresh quota and while the experiment is not paused.
 """
 
 import json
@@ -267,6 +274,15 @@ def _job_events(db, experiment, predecessor, due):
     return events, bind
 
 
+def _interruption_line(predecessor):
+    """One prompt line naming the interrupted turn and its saved terminal error."""
+    return (
+        f"Research turn {predecessor['id']} ended before its turn end ({predecessor['error'][:200]}). "
+        "Resume its work on this thread. Check saved state (job_status, the worktree) before "
+        "repeating a tool call; a request_id already used is never applied twice."
+    )
+
+
 def follow_up_turn(store, eid, *, now=None):
     """Queue from a settled decision or due evidence; bind each consumed wake atomically."""
     now = clock.now() if now is None else now
@@ -335,10 +351,15 @@ def follow_up_turn(store, eid, *, now=None):
                 "ORDER BY created_at,rowid LIMIT 1",
                 (eid,),
             ).fetchone()
-        if not bind and not guidance:
+        # New evidence always resumes an interrupted thread; on its own, the
+        # interruption resumes only within the bound on repeated runtime failures.
+        interrupted = wakeups.interrupted_turn(predecessor)
+        if not bind and not guidance and not (interrupted and wakeups.resumes_interrupted(db, eid)):
             return _continue_turn(store, db, experiment, predecessor)
         if guidance:
             events.append(f"Owner steering: {guidance['text']}")
+        if interrupted:
+            events.append(_interruption_line(predecessor))
         action = _queue(
             store,
             db,

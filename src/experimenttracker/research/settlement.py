@@ -9,7 +9,10 @@ experiment and may queue C6 integration in the same transaction.
 The commit reuses ``Workspaces.commit_branch`` and its intent/settled events: a
 settled receipt is reused without a second commit; an unsettled intent is left for
 inspection instead of being replayed. Terminal, cancelled and deleted experiments
-settle their exact raw outcome without committing.
+settle their exact raw outcome without committing. A ``TerminalTurnError`` is the
+runtime's confirmed terminal status of the exact turn (interrupted, failed or an
+invalid end), so it settles as a known failure, never as uncertainty; an
+interrupted turn's thread then resumes through ``session.follow_up_turn``.
 """
 
 import asyncio
@@ -17,7 +20,7 @@ import json
 
 from pydantic import ValidationError
 
-from ..codex_client import NeedsAttention
+from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from ..store import encode
 from . import wakeups
@@ -210,6 +213,15 @@ def _save_turn_identity(store, expected, turn_id):
         )
 
 
+def terminal_error(action, exc):
+    """The saved error of a confirmed terminal turn, naming an interruption we requested."""
+    message = " ".join(str(exc).split())
+    reason = action.get("interrupt_reason")
+    if reason and message.startswith("turn interrupted:"):
+        return f"turn interrupted: {reason}"
+    return message[:1800]
+
+
 def _experiment_in_tx(db, eid):
     row = db.execute(
         "SELECT id,phase,deleted_at,thread_id,pending_request FROM experiments WHERE id=?", (eid,)
@@ -221,6 +233,20 @@ def _experiment_in_tx(db, eid):
         json.loads(experiment["pending_request"]) if experiment["pending_request"] else None
     )
     return experiment
+
+
+def _lead_failure(db, eid, action_id):
+    """Whether a just-failed turn is a failure the Autopilot lead acts on.
+
+    An interrupted turn that resumes on its thread, or that ended with its own
+    terminal experiment, is not; any other failed turn is.
+    """
+    row = db.execute(
+        "SELECT state,error,thread_id,turn_id FROM agent_actions WHERE id=?", (action_id,)
+    ).fetchone()
+    if not wakeups.interrupted_turn(row):
+        return True
+    return not _terminal(_experiment_in_tx(db, eid)) and not wakeups.resumes_interrupted(db, eid)
 
 
 def _settle(store, expected, *, turn_id, state, result, error, turn=None):
@@ -254,7 +280,7 @@ def _settle(store, expected, *, turn_id, state, result, error, turn=None):
                     db=db,
                 )
         eid = expected["experiment_id"]
-        if state == "failed":
+        if state == "failed" and _lead_failure(db, eid, expected["id"]):
             # A failed member turn needs its Autopilot lead; any other experiment is skipped.
             wakeups.member_update(store, db, eid, f"failed:{eid}:{expected['id']}")
         if turn is not None and turn.status == "done" and not _terminal(experiment):
@@ -279,16 +305,26 @@ async def complete(workflow, expected_action, raw_result, *, recovered_turn_id=N
     """Settle one exact saved research turn and return its saved action row.
 
     A changed row, non-contract 4 experiment, different experiment thread or different
-    read-back turn refuses before any effect. Invalid evidence settles the action as
-    failed without a commit and keeps its thread and turn. A terminal, cancelled or
-    deleted experiment saves its exact raw outcome without committing. A valid live
-    result is committed, rechecked in the final transaction and settled atomically;
-    Git runs in a worker thread.
+    read-back turn refuses before any effect. Invalid evidence, or a ``TerminalTurnError``
+    raw outcome, settles the action as failed without a commit and keeps its thread and
+    turn. A terminal, cancelled or deleted experiment saves its exact raw outcome
+    without committing. A valid live result is committed, rechecked in the final
+    transaction and settled atomically; Git runs in a worker thread.
     """
     store = workflow.store
     expected = _saved_action(store, expected_action)
     experiment = _contract_four(store, expected)
     turn_id = _turn_identity(expected, recovered_turn_id)
+    if isinstance(raw_result, TerminalTurnError):
+        # The runtime confirmed this exact turn ended without a result: a known failure.
+        return _settle(
+            store,
+            expected,
+            turn_id=turn_id,
+            state="failed",
+            result=None,
+            error=terminal_error(expected, raw_result),
+        )
     try:
         turn = _turn_end(raw_result)
     except (ValidationError, ValueError, TypeError) as exc:

@@ -56,8 +56,10 @@ scientific or owner decisions fail it.
 **Uncertainty.** Submissions and turns can fail after the external system accepted
 them. The backend records each intent first and reconciles exact job, action,
 thread and turn identities. Uncertainty holds; it never causes a duplicate
-dispatch. Commands, events, outbox writes and readiness changes are transactional
-and idempotent.
+dispatch. A turn the runtime reports interrupted or failed (for example by a quota
+hold) is a known outcome, not uncertainty: it settles as failed and a new turn
+resumes its thread once admitted. Commands, events, outbox writes and readiness
+changes are transactional and idempotent.
 
 **Admission.** Agent turns run only under fresh subscription quota windows
 (defaults reserve 25% of the five-hour and 10% of the weekly window, resuming at

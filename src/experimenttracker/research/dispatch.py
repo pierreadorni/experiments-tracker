@@ -5,7 +5,10 @@ an existing pending ``phase='research'`` row, re-verifies the exact named worktr
 saved experiment thread after every await, records the dispatch intent with the exact
 prompt hash, starts the turn and awaits a required completion callback. It never
 queues or settles a turn; T4.1f owns terminal settlement and exact reconciliation, so
-an uncertain start is never retried here. The saved live states keep pool accounting.
+an uncertain start is never retried here. A turn the runtime confirms terminal without
+a result (``TerminalTurnError``: interrupted, failed or an invalid end) is a known
+outcome and goes to the callback like any result; only an unknown outcome is saved
+uncertain. The saved live states keep pool accounting.
 """
 
 import asyncio
@@ -15,7 +18,7 @@ import logging
 from pathlib import Path
 
 from ..agent_pool import EXPERIMENT_PRIORITY, experiment_owner, role_for_phase
-from ..codex_client import NeedsAttention
+from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from ..maintenance import blocked
 from .checkpoints import latest_checkpoint
@@ -207,6 +210,10 @@ class ResearchDispatch:
                     expected=expected,
                 )
                 db.execute("UPDATE experiments SET thread_id=? WHERE id=?", (resumed, eid))
+                if experiment["hold_reason"] == "quota_hold":
+                    # Quota admitted this turn, so an earlier quota interruption no longer holds.
+                    db.execute("UPDATE experiments SET hold_reason=NULL WHERE id=?", (eid,))
+                    self.store.emit(db, eid, "state_changed", {"hold_reason": None})
                 self.store.emit(
                     db,
                     eid,
@@ -230,7 +237,12 @@ class ResearchDispatch:
                 self.store.emit(
                     db, eid, "agent_turn_started", {"action_id": action["id"], "turn_id": turn_id}
                 )
-            result = await slot.agent.finish(resumed, turn_id)
+            try:
+                result = await slot.agent.finish(resumed, turn_id)
+            except TerminalTurnError as exc:
+                # The exact turn is confirmed terminal, e.g. interrupted for a quota hold:
+                # settlement records a known failure instead of an uncertain outcome.
+                result = exc
             saved = self.store.one("SELECT * FROM agent_actions WHERE id=?", (action["id"],))
             if saved is None:
                 raise NeedsAttention("saved research action disappeared before completion")

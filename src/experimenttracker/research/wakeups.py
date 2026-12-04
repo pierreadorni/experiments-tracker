@@ -42,6 +42,9 @@ _NAMESPACE = UUID("0f4e1a2b-3c5d-4e6f-8a9b-1c2d3e4f5a6b")
 _TERMINAL_PHASES = frozenset({"complete", "failed", "cancelled"})
 # The terminal values saved in jobs.state; stage states are a different vocabulary.
 _TERMINAL_JOB_STATES = frozenset({"complete", "failed", "cancelled"})
+# Saved errors of a turn the runtime confirmed terminal without a result.
+INTERRUPTED_ERRORS = ("turn interrupted:", "turn failed:", "turn timeout; interrupted")
+MAX_UNREQUESTED_INTERRUPTIONS = 3
 
 
 def wakeup_id(experiment_id, event, source_id):
@@ -103,9 +106,45 @@ def _answered_request(db, experiment, source_id):
         raise Conflict("the saved owner request obligation is not satisfied")
 
 
+def interrupted_turn(action):
+    """A failed research turn the runtime reported terminal, by its exact identity.
+
+    The runtime confirmed it ended without a result (interrupted, failed or
+    interrupted after a timeout), so its outcome is known and its thread can resume.
+    """
+    return bool(
+        action["state"] == "failed"
+        and action["turn_id"]
+        and action["thread_id"]
+        and str(action["error"] or "").startswith(INTERRUPTED_ERRORS)
+    )
+
+
+def resumes_interrupted(db, eid):
+    """Whether the latest research turn was interrupted and its thread may continue.
+
+    An interruption the executor requested (quota, pause, Autopilot authority) always
+    continues once a turn can run again. Unrequested runtime failures continue at most
+    ``MAX_UNREQUESTED_INTERRUPTIONS`` times in a row, so a broken thread cannot loop.
+    """
+    rows = db.execute(
+        "SELECT state,error,thread_id,turn_id,interrupt_reason FROM agent_actions "
+        "WHERE experiment_id=? AND phase=? ORDER BY created_at DESC,rowid DESC",
+        (eid, PHASE),
+    ).fetchall()
+    if not rows or not interrupted_turn(rows[0]):
+        return False
+    unrequested = 0
+    for row in rows:
+        if not interrupted_turn(row):
+            break
+        unrequested += not row["interrupt_reason"]
+    return unrequested <= MAX_UNREQUESTED_INTERRUPTIONS
+
+
 def settled_answer_predecessor(action, pending):
     """Resume after the old validation race only from an exact, known turn."""
-    if action["state"] == "completed":
+    if action["state"] == "completed" or interrupted_turn(action):
         return True
     return bool(
         action["state"] == "failed"

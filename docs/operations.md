@@ -35,8 +35,10 @@ uv run --locked experimenttracker --config .local/live.yaml reconcile --action-i
 ```
 
 `--turn-id` recovers a lost response from an exact completed turn with matching
-input. A job missing from the queue has not necessarily succeeded; allow for
-accounting lag. Never clear an uncertain intent or invent a job ID to make progress.
+input. A research turn the runtime reports interrupted or failed settles as failed,
+and the running owner then resumes its thread with a new turn. A job missing from
+the queue has not necessarily succeeded; allow for accounting lag. Never clear an
+uncertain intent or invent a job ID to make progress.
 
 ## Backups and retention
 
