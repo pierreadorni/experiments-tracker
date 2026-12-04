@@ -34,8 +34,11 @@ timer), `needs_owner` (needs an open `ask_owner`) or `done` (needs a published
 report and an integrate decision). An experiment must have its objective approved,
 by the owner or by Autopilot within its envelope, before `submit_job` succeeds.
 Jobs run from an exported commit with per-attempt output directories outside the
-repository. Contract-4 jobs may request GPUs within the optional owner resource
-limits; no GPU-hour budget is applied.
+repository. A job may depend on earlier jobs of its experiment: queued or running
+ones gate it with Slurm `afterok` (and `--kill-on-invalid-dep=yes`), so a chain is
+queued in one turn, and it reads their outputs by path through
+`EXPERIMENT_DEPENDENCIES`. Contract-4 jobs may request GPUs within the optional
+owner resource limits; no GPU-hour budget is applied.
 
 Agents wake only on events: a job's terminal state, an answer, an owner message,
 an integration result or their own timer, debounced by 60 seconds. Healthy jobs

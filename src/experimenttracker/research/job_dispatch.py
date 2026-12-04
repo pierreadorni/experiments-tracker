@@ -8,6 +8,7 @@ from .. import artifacts
 from ..core import action_obligations, job_obligations
 from ..slurm import ResourceUnavailable, SubmissionUncertain, submit_limit_guidance, submit_limit_hit
 from ..store import Conflict
+from . import job_dependencies
 from .admission import SubmitJobRequest, preflight
 from .job_intent import save
 from .job_source import prepare
@@ -99,7 +100,24 @@ async def dispatch(workflow, eid, action, request):
         job, created = save(workflow, eid, action, request, source.prepared, execution=source.execution)
         if not created:
             return job
-        job_id = await scheduler.submit(intent, script, source.root, resources=request.resources)
+        dependencies = []
+        if request.depends_on:
+            route = job_dependencies.expected_route(store.experiment(eid))
+            try:
+                with store.tx() as db:
+                    dependencies = job_dependencies.scheduler_job_ids(
+                        job_dependencies.resolve(db, eid, request, route=route)
+                    )
+            except ValueError as exc:
+                record_pre_send_failure(store, eid, job, exc)
+                raise
+        job_id = await scheduler.submit(
+            intent,
+            script,
+            source.root,
+            resources=request.resources,
+            **({"dependencies": dependencies} if dependencies else {}),
+        )
         return record_submission(store, eid, job, job_id)
     finally:
         workflow.submissions_in_flight.discard(intent)

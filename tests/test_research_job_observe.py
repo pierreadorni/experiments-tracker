@@ -611,3 +611,100 @@ async def test_optional_preview_failure_does_not_delay_terminal_observation(runt
     assert saved["state"] == "complete"
     assert saved["observation_error"] is None
     assert len(store.rows("SELECT * FROM agent_wakeups WHERE experiment_id=?", (exp["id"],))) == 1
+
+
+def depend_on_parent(store, job, parent_state):
+    """Make the saved job depend on a sibling parent saved in ``parent_state``."""
+    parent = "parent-observe-job"
+    manifest = json.loads(job["execution_manifest"])
+    manifest["research_request"] = {"depends_on": [parent]}
+    with store.tx() as db:
+        db.execute(
+            "INSERT INTO jobs(intent_id,experiment_id,stage_id,attempt,state,job_id,script_hash,resources,"
+            "snapshot_hash,created_at,execution_manifest,error) VALUES(?,?,?,0,?,'41','manual','{}',"
+            "'synthetic',0,?,?)",
+            (
+                parent,
+                job["experiment_id"],
+                job["stage_id"],
+                parent_state,
+                encode({"executor": "slurm"}),
+                "FAILED: 1:0" if parent_state == "failed" else None,
+            ),
+        )
+        db.execute(
+            "UPDATE jobs SET execution_manifest=? WHERE intent_id=?", (encode(manifest), job["intent_id"])
+        )
+    return parent, store.one("SELECT * FROM jobs WHERE intent_id=?", (job["intent_id"],))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize(
+    ("parent_state", "message"),
+    [
+        ("failed", "dependency {parent} failed; Slurm cancelled this dependent job"),
+        ("cancelled", "dependency {parent} was cancelled; Slurm cancelled this dependent job"),
+        (
+            "submitted",
+            "dependency {parent} had not completed successfully when Slurm cancelled this dependent job "
+            "(CANCELLED: 0:0)",
+        ),
+    ],
+)
+async def test_dependency_cancelled_job_is_terminal_with_the_dependency_named(
+    runtime, remote, parent_state, message
+):
+    store, _, _, workflow = runtime
+    if remote:
+        exp, job = await remote_job(store, workflow)
+        scheduler = FakeRemoteScheduler(SimpleNamespace(state="PENDING", pending_reason="(Dependency)"))
+    else:
+        exp, job = saved_job(store)
+        scheduler = FakeScheduler(SimpleNamespace(state="PENDING", pending_reason="(Dependency)"))
+    parent, job = depend_on_parent(store, job, parent_state)
+    workflow.scheduler_for = lambda *_: scheduler
+    observe = job_observe.observe_remote if remote else job_observe.observe
+
+    # Waiting on its parent is healthy queueing: no terminal state and no wake.
+    assert await observe(workflow, exp, job) is None
+    queued = store.one("SELECT * FROM jobs WHERE intent_id=?", (job["intent_id"],))
+    assert (queued["state"], queued["scheduler_state"]) == ("submitted", "PENDING")
+    assert store.rows("SELECT * FROM agent_wakeups") == []
+
+    scheduler.observed = SimpleNamespace(state="CANCELLED", exit_code="0:0", ended_at=10)
+    await observe(workflow, exp, queued)
+    saved = store.one("SELECT state,scheduler_state,error FROM jobs WHERE intent_id=?", (job["intent_id"],))
+    assert saved == {
+        "state": "failed",
+        "scheduler_state": "CANCELLED",
+        "error": message.format(parent=parent),
+    }
+    wakes = store.rows("SELECT reason FROM agent_wakeups WHERE experiment_id=?", (exp["id"],))
+    assert [json.loads(wake["reason"]) for wake in wakes] == [
+        {"event": wakeups.JOB_TERMINAL, "source_id": job["intent_id"]}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_requested_cancellation_of_a_dependent_job_keeps_scheduler_evidence(runtime):
+    store, _, _, workflow = runtime
+    exp, job = saved_job(store)
+    _, job = depend_on_parent(store, job, "submitted")
+    contract = dict(
+        exp["contract"],
+        job_cancellations={
+            "request": {"intent_id": job["intent_id"], "reason": "not needed", "state": "pending"}
+        },
+    )
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET contract=? WHERE id=?", (encode(contract), exp["id"]))
+    workflow.scheduler_for = lambda *_: FakeScheduler(
+        SimpleNamespace(state="CANCELLED", exit_code="0:0", ended_at=10)
+    )
+
+    await job_observe.observe(workflow, store.experiment(exp["id"]), job)
+    assert (
+        store.one("SELECT error FROM jobs WHERE intent_id=?", (job["intent_id"],))["error"]
+        == "CANCELLED: 0:0"
+    )

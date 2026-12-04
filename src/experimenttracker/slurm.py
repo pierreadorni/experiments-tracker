@@ -57,6 +57,21 @@ class Observation:
     restarts: int | None = None
 
 
+def dependency_args(job_ids):
+    """sbatch flags gating a job on exact earlier jobs; an empty list adds none.
+
+    ``afterok`` starts the job only after every listed job completed with exit 0.
+    ``--kill-on-invalid-dep=yes`` makes Slurm cancel it once a dependency can never
+    be satisfied, so observation sees a terminal state instead of a stuck pending job.
+    """
+    job_ids = [str(job_id) for job_id in job_ids]
+    if not job_ids:
+        return []
+    if any(not job_id.isdecimal() for job_id in job_ids) or len(set(job_ids)) != len(job_ids):
+        raise ValueError("Slurm dependencies need unique numeric saved job IDs")
+    return ["--dependency=afterok:" + ":".join(job_ids), "--kill-on-invalid-dep=yes"]
+
+
 def allocated_gpus(tres):
     for entry in tres.split(","):
         key, _, value = entry.strip().partition("=")
@@ -247,10 +262,10 @@ class SlurmScheduler:
         except (TimeoutError, OSError, RuntimeError) as exc:
             raise ResourceUnavailable(str(exc)) from exc
 
-    async def submit(self, intent_id, script: Path, root: Path, *, resources=None):
+    async def submit(self, intent_id, script: Path, root: Path, *, resources=None, dependencies=()):
         cfg = resources or self.config.defaults()
         self.config.limits.validate_request(cfg)
-        args = self.submission_args(intent_id, root, cfg)
+        args = self.submission_args(intent_id, root, cfg) + dependency_args(dependencies)
         try:
             output = await self.command(*args, str(script), clean_slurm=True)
         except (TimeoutError, OSError, RuntimeError) as exc:
@@ -365,7 +380,7 @@ class DemoScheduler:
         directory.mkdir(parents=True, exist_ok=True)
         self.submissions = 0
 
-    async def submit(self, intent_id, script, root, *, resources=None):
+    async def submit(self, intent_id, script, root, *, resources=None, dependencies=()):
         if resources and resources.gpus_per_job:
             raise ValueError("demo mode cannot execute or simulate GPU allocations")
         job_id = f"demo-{intent_id}"
@@ -373,6 +388,25 @@ class DemoScheduler:
         if path.exists():
             raise SubmissionUncertain("duplicate demo submission")
         self.submissions += 1
+        path.write_text(json.dumps({"job_id": job_id, "state": "PENDING" if dependencies else "RUNNING"}))
+        # Mirror afterok with kill-on-invalid-dep: wait for every dependency, and
+        # cancel instead of running when one did not complete successfully. A demo
+        # parent finishes inside its own submit call, so this wait is short.
+        for dependency in dependencies:
+            while (state := await self._state(dependency)) in ("PENDING", "RUNNING"):  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+            if state != "COMPLETED":
+                path.write_text(
+                    json.dumps(
+                        {
+                            "job_id": job_id,
+                            "state": "CANCELLED",
+                            "exit_code": "0:0",
+                            "reason": "DependencyNeverSatisfied",
+                        }
+                    )
+                )
+                return job_id
         path.write_text(json.dumps({"job_id": job_id, "state": "RUNNING"}))
         try:
             await command("/bin/sh", str(script))
@@ -381,6 +415,10 @@ class DemoScheduler:
             status = {"job_id": job_id, "state": "FAILED", "exit_code": "1:0", "error": str(exc)}
         path.write_text(json.dumps(status))
         return job_id
+
+    async def _state(self, job_id):
+        observed = await DemoScheduler.observe(self, job_id)
+        return observed.state
 
     async def reconcile(self, intent_id):
         path = self.directory / f"{intent_id}.json"

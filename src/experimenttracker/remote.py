@@ -588,6 +588,7 @@ class RemoteSlurmScheduler(SlurmScheduler):
 
     async def stage_research_source(self, job):
         """Stage one saved C4 pinned export; this does not submit or preflight a job."""
+        from .research import job_dependencies
         from .research.admission import SubmitJobRequest, preflight
         from .research.job_observe import validate_remote_route
         from .research.tools import require_live_research
@@ -660,6 +661,9 @@ class RemoteSlurmScheduler(SlurmScheduler):
                 {"EXPERIMENT_INPUTS": json.dumps(remote_inputs, sort_keys=True, separators=(",", ":"))}
                 if remote_inputs
                 else {}
+            ),
+            **job_dependencies.environment(
+                self.store, self.exp["id"], request, route=("jean-zay", settings.ssh_host)
             ),
             "OMP_NUM_THREADS": str(request.resources.cpus_per_job),
             "OPENBLAS_NUM_THREADS": str(request.resources.cpus_per_job),
@@ -809,9 +813,22 @@ class RemoteSlurmScheduler(SlurmScheduler):
 
         Callers must not retry this effect without reconciling the saved intent.
         """
+        from .research import job_dependencies
+
         intent, request, layout, script = self._saved_research_send(job, receipt)
+        with self.store.tx() as db:
+            # Active dependencies become afterok gates on the same remote cluster.
+            dependencies = job_dependencies.resolve(
+                db, self.exp["id"], request, route=("jean-zay", self.settings.ssh_host)
+            )
         self.workflow.remote_reads.clear()
-        return await super().submit(intent, script, Path(layout["remote_run"]), resources=request.resources)
+        return await super().submit(
+            intent,
+            script,
+            Path(layout["remote_run"]),
+            resources=request.resources,
+            dependencies=job_dependencies.scheduler_job_ids(dependencies),
+        )
 
     async def preflight(self, intent_id, script, root, resources):
         stage_id = next(

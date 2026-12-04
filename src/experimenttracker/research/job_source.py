@@ -12,6 +12,7 @@ from pydantic import Field
 from ..config import StrictModel
 from ..engine import gitworkspace
 from ..workspaces import WorkspaceUnavailable
+from . import job_dependencies
 from .admission import MAX_INPUT_BYTES, preflight
 from .job_intent import PreparedJob
 
@@ -151,12 +152,22 @@ def prepare(workflow, experiment_id, action, request, *, remote_source=False):
         ),
     )
     inputs = stage_registered_inputs(workflow, experiment_id, request, root)
+    if not remote_source:
+        dependencies = job_dependencies.environment(
+            workflow.store,
+            experiment_id,
+            request,
+            route=job_dependencies.expected_route(workflow.store.experiment(experiment_id)),
+        )
+    else:
+        dependencies = {}  # The staged remote wrapper exports remote dependency roots.
     exports = {
         "EXPERIMENT_ROOT": str(root),
         "EXPERIMENT_SOURCE": str(source),
         **(
             {"EXPERIMENT_INPUTS": json.dumps(inputs, sort_keys=True, separators=(",", ":"))} if inputs else {}
         ),
+        **dependencies,
         "OMP_NUM_THREADS": str(request.resources.cpus_per_job),
         "OPENBLAS_NUM_THREADS": str(request.resources.cpus_per_job),
         "MKL_NUM_THREADS": str(request.resources.cpus_per_job),

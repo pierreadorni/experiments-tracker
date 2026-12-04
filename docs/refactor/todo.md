@@ -545,7 +545,7 @@ See [tool rollout and effect boundaries](notes/t4.2-rollout.md).
 - [x] `ask_owner` and `request_integration` through MCP. The manual approval gate is T4.4; answer wakeup is T4.3.
 - [x] `submit_job` for manually approved local CPU jobs. `register_result` advertises a usable JSON example without relaxing exact producer or metric validation. GPU admission is not enabled.
 - [x] A submission can declare a bounded `result_file`. The exact saved intent binds registration to that file; older undeclared submissions and replays retain their existing behavior.
-- [x] `depends_on` requires exact completed jobs in the same experiment before admission; it does not queue native Slurm dependencies.
+- [x] `depends_on` names exact complete or active (saved `submitted` with a scheduler ID) jobs of the same experiment and route; failed, cancelled and still-submitting jobs are refused. Active ones are sent as `--dependency=afterok:<ids> --kill-on-invalid-dep=yes` on the local and Jean Zay routes, so a chain is queued in one turn; a dependency-cancelled job settles as failed with the dependency named. The job reads dependency outputs by path through `EXPERIMENT_DEPENDENCIES`; `inputs` stay registered results. No live Slurm acceptance.
 - [x] Local and Jean Zay CPU jobs can select bounded TensorBoard previews without waking research or blocking terminal delivery.
 - [x] Local CPU jobs can stage bounded `inputs` from exact registered results and read their staged paths through `EXPERIMENT_INPUTS`.
 - [x] Jean Zay CPU jobs stage verified registered inputs with the pinned source and expose their exact remote paths through `EXPERIMENT_INPUTS`.

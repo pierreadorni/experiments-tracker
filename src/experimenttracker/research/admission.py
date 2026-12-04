@@ -10,7 +10,7 @@ from ..config import JobResources, StrictModel
 from ..core import action_obligations
 from ..maintenance import blocked
 from ..models import TensorBoardDisplay
-from . import approval
+from . import approval, job_dependencies
 from .result_path import MAX_RESULT_PATH_CHARS, validate_remote_result_path, validate_result_path
 from .tools import require_live_research
 
@@ -29,8 +29,27 @@ class SubmitJobRequest(StrictModel):
     resources: JobResources
     result_file: str | None = Field(default=None, max_length=MAX_RESULT_PATH_CHARS)
     tensorboard: TensorBoardDisplay | None = None
-    depends_on: list[UUID] = Field(default_factory=list, max_length=MAX_DEPENDENCIES)
-    inputs: list[UUID] = Field(default_factory=list, max_length=MAX_INPUTS)
+    depends_on: list[UUID] = Field(
+        default_factory=list,
+        max_length=MAX_DEPENDENCIES,
+        description=(
+            "intent_ids of this experiment's earlier submit_job receipts that must finish successfully "
+            "first. Queued or running jobs are gated with Slurm afterok, so a whole chain can be "
+            "submitted in one turn; complete jobs need no gate. Failed, cancelled or still-submitting "
+            "jobs are refused. If a dependency fails, Slurm cancels this job and its terminal wake names "
+            "the dependency. The job reads dependency outputs by path: EXPERIMENT_DEPENDENCIES is JSON "
+            "mapping each dependency intent_id to its EXPERIMENT_ROOT."
+        ),
+    )
+    inputs: list[UUID] = Field(
+        default_factory=list,
+        max_length=MAX_INPUTS,
+        description=(
+            "register_result request_ids of already registered results from this experiment, staged as "
+            "immutable copies in EXPERIMENT_INPUTS. A result of a still-active dependency cannot be an "
+            "input; read its files through EXPERIMENT_DEPENDENCIES instead."
+        ),
+    )
 
     @field_validator("depends_on")
     @classmethod
@@ -111,18 +130,7 @@ def _check(workflow, experiment_id, action, request, db, *, remote_source=False,
         or saved["thread_id"] != experiment["thread_id"]
     ):
         raise ValueError("submission requires the exact running research turn")
-    for dependency in request.depends_on:
-        predecessor = db.execute(
-            "SELECT experiment_id,state FROM jobs WHERE intent_id=?", (str(dependency),)
-        ).fetchone()
-        if (
-            predecessor is None
-            or predecessor["experiment_id"] != experiment_id
-            or predecessor["state"] != "complete"
-        ):
-            raise ValueError(
-                "dependencies must be saved complete jobs; wait for the terminal wake, then request"
-            )
+    job_dependencies.resolve(db, experiment_id, request, route=job_dependencies.expected_route(experiment))
     total = 0
     for input_id in request.inputs:
         event = db.execute(
@@ -226,4 +234,7 @@ def _check(workflow, experiment_id, action, request, db, *, remote_source=False,
         ).fetchone()[0]
         >= limits.max_concurrent_jobs
     ):
-        raise ValueError("executor concurrent job limit reached")
+        raise ValueError(
+            "executor concurrent job limit reached; queued dependent jobs count toward it "
+            f"(max_concurrent_jobs={limits.max_concurrent_jobs})"
+        )
