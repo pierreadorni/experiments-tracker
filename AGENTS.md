@@ -40,6 +40,10 @@ first. Refactoring follows [docs/refactor/](docs/refactor/README.md).
 - GitHub `main` is the single shared history. Commit and push reusable improvements here, with no
   snapshot-export workflow; never force-push or publish production identities, research data,
   databases, backups or secrets.
+- Keep the shared checkout in step with `main`: run `git fetch` and fast-forward before starting work.
+  After committing or pushing from an isolated clone or worktree, fast-forward the shared checkout
+  (`git -C <shared checkout> pull --ff-only`) and remove the pushed changes from its working tree.
+  Never leave pushed work uncommitted there, and never commit on a stale local `main`.
 - Installation records live in ignored `.local/installation/`; read its `AGENTS.md` when present. Keep
   adaptations reviewable and do not publish local operations records.
 - Use Node 24 and `make setup` from the locked manifests. Run `make check` in an isolated checkout when an
