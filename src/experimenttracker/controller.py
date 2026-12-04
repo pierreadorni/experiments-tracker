@@ -33,11 +33,13 @@ from .research.tools import (
     ClusterInfo,
     JobLogs,
     JobStatus,
+    ReadBrief,
     checkpoint_receipt,
     cluster_info,
     job_logs,
     job_status,
     log_tail,
+    read_brief,
     require_live_research,
     require_research_write,
 )
@@ -122,6 +124,11 @@ RESEARCH_TOOLS = [
         ["request_id"],
     ),
     tool_from_model(
+        "read_brief",
+        "Return this experiment's full saved brief and the project's current instructions, never cut. The turn prompt carries both unless they exceed its bounds, when it says so. Read-only; repeating a request_id is the same read.",
+        ReadBrief,
+    ),
+    tool_from_model(
         "job_status",
         "Read this experiment's saved jobs. Without intent_ids, return the latest at most 32 jobs in stable order and report any omitted count. Repeating a request_id is the same read.",
         JobStatus,
@@ -161,7 +168,7 @@ RESEARCH_TOOLS = [
 RESEARCH_TOOL_NAMES = frozenset(item["name"] for item in RESEARCH_TOOLS)
 # An Autopilot lead (C8) gets its project tools and these shared research tools only;
 # compute tools such as submit_job and cancel_job are never served to it.
-LEAD_SHARED_TOOLS = ("cluster_info", "save_checkpoint", "update_report", "ask_owner")
+LEAD_SHARED_TOOLS = ("cluster_info", "read_brief", "save_checkpoint", "update_report", "ask_owner")
 LEAD_TOOLS = autopilot_tools.TOOLS + [item for item in RESEARCH_TOOLS if item["name"] in LEAD_SHARED_TOOLS]
 LEAD_TOOL_NAMES = frozenset(item["name"] for item in LEAD_TOOLS)
 
@@ -454,6 +461,10 @@ class Controller:
             request = ClusterInfo.model_validate(args)
             require_live_research(exp, action)
             return cluster_info(wf, exp, request)
+        if name == "read_brief":
+            request = ReadBrief.model_validate(args)
+            require_live_research(exp, action)
+            return read_brief(wf, exp, request)
         if name == "job_logs":
             request = JobLogs.model_validate(args)
             require_live_research(exp, action)

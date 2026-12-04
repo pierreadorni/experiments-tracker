@@ -14,14 +14,17 @@ New experiments use execution contract 4. Each experiment has one agent session
 whose working directory is the experiment's Git worktree on branch
 `exp/<date>-<slug>`. The session is resumed while under a context threshold and
 otherwise rotates to a new thread seeded from the agent's saved checkpoint. Each
-turn's input is small: the brief, the latest checkpoint, events since the last
-turn (job outcomes with a log tail, owner messages and answers, integration
-results), open obligations and a short instruction block. Everything else is behind
+turn's input is small: the whole brief and the project instructions current when
+the turn was queued (each up to 8 KB, cut beyond that with a pointer to
+`read_brief`), the latest checkpoint, events since the last turn (job outcomes with
+a log tail, owner messages and answers, integration results), open obligations and
+a short instruction block, all under a 32 KB hard bound. Everything else is behind
 tools, each validated when called:
 
 | Tool | Purpose |
 | --- | --- |
 | `cluster_info` | Partitions, limits and owner caps |
+| `read_brief` | The full brief and current project instructions |
 | `submit_job` | Commit the worktree, export that commit, validate resources, record the intent, submit |
 | `job_status`, `job_logs`, `cancel_job` | Bounded reads; exact cancellation |
 | `register_result`, `register_figure` | Validated metrics JSON (a declared `result_file` is registered automatically); a small published image |

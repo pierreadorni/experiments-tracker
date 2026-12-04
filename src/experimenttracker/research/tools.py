@@ -1,7 +1,8 @@
 """Bounded, read-only C7 research tools served through the existing controller bridge.
 
 ``cluster_info`` reads only the executor's already-cached cluster observation and the
-owner's configured resource caps. ``job_status`` and ``job_logs`` reuse the existing
+owner's configured resource caps. ``read_brief`` returns the saved brief and the
+project's current instructions whole, for a turn prompt that had to cut them. ``job_status`` and ``job_logs`` reuse the existing
 experiment-scoped job lookup and local log reader. None refreshes discovery, submits
 work or saves a receipt: repeating the same UUID is the same read.
 
@@ -31,6 +32,12 @@ _SNAPSHOT_TEXT_FIELDS = ("source", "nodes", "partitions", "allocations", "associ
 
 class ClusterInfo(StrictModel):
     """One read-only capability request; the UUID makes a replay the same read."""
+
+    request_id: UUID
+
+
+class ReadBrief(StrictModel):
+    """One read of the brief and current project instructions; a replay is the same read."""
 
     request_id: UUID
 
@@ -80,6 +87,28 @@ def cluster_info(workflow, experiment, request):
         "cached": snapshot is not None,
         "capabilities": _capabilities(snapshot),
         "owner_caps": workflow.config.slurm.limits.model_dump(mode="json"),
+    }
+
+
+def project_instructions(db, contract):
+    """The project's current saved instructions, or empty text when none are saved."""
+    project_id = ((contract or {}).get("project") or {}).get("id")
+    if not project_id:
+        return ""
+    row = db.execute(
+        "SELECT instructions FROM project_preferences WHERE project_id=?", (project_id,)
+    ).fetchone()
+    return row["instructions"] if row is not None else ""
+
+
+def read_brief(workflow, experiment, request):
+    """Return the saved brief and the project's current instructions, never cut."""
+    with workflow.store.lock:
+        instructions = project_instructions(workflow.store.db, experiment.get("contract"))
+    return {
+        "request_id": str(request.request_id),
+        "brief": experiment["brief"],
+        "project_instructions": instructions,
     }
 
 

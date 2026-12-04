@@ -30,6 +30,7 @@ from ..core import action_obligations, job_obligations, request_obligations
 from ..maintenance import blocked
 from . import result_tool, wakeups
 from .prompt import DEFERRED_CHECKPOINT, turn_prompt
+from .tools import project_instructions
 
 _TERMINAL_PHASES = frozenset({"complete", "failed", "cancelled"})
 _RESEARCH_PHASE = "research"
@@ -37,16 +38,9 @@ _TERMINAL_ACTION_STATES = frozenset({"completed", "failed", "cancelled"})
 
 
 def _owner_constraints(db, contract):
-    """Return the saved project instructions that constrain this experiment's turns."""
-    project_id = (contract.get("project") or {}).get("id")
-    if not project_id:
-        return []
-    row = db.execute(
-        "SELECT instructions FROM project_preferences WHERE project_id=?", (project_id,)
-    ).fetchone()
-    if row is None or not row["instructions"].strip():
-        return []
-    return [row["instructions"]]
+    """Return the project instructions saved now; each queued turn reads them afresh."""
+    instructions = project_instructions(db, contract)
+    return [instructions] if instructions.strip() else []
 
 
 def _saved_experiment(db, eid):

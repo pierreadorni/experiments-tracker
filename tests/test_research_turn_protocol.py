@@ -11,13 +11,30 @@ from experimenttracker.research import (
     turn_prompt,
     validate_turn_end,
 )
-from experimenttracker.research.prompt import timer_delay
+from experimenttracker.research.prompt import (
+    MAX_APPROVAL_CONTEXT_BYTES,
+    MAX_BRIEF_BYTES,
+    MAX_CONSTRAINTS_BYTES,
+    timer_delay,
+)
 
 BRIEF = "Compare two toy optimizers under one fixed compute budget."
 _OLDER_EVENTS = "[older events omitted]"
 _MORE_OBLIGATIONS = "[more obligations omitted]"
-_MORE_CONSTRAINTS = "[more owner constraints omitted]"
 _TRUNCATED = "[truncated]"
+_READ_BRIEF = "[truncated] Call read_brief for the full text."
+# The live sizes that were cut at 1,600 and 800 bytes: a 1,633-byte brief and
+# 1,664 bytes of project instructions with general, acacia and Jean Zay sections.
+_LAST_SENTENCE = "Run the fixed-guidance baseline last."
+LIVE_BRIEF = ("Compare two toy optimizers under one fixed compute budget. " * 30)[
+    : 1633 - len(_LAST_SENTENCE)
+] + _LAST_SENTENCE
+_PARTITION_RULE = "- Use a Jean Zay partition that matches the GPU type requested.\n"
+LIVE_INSTRUCTIONS = (
+    "## General\n- Keep every job under the owner's caps.\n\n"
+    "## acacia\n- Use the short partition for smoke tests.\n\n"
+    "## Jean Zay\n- Stage data to $SCRATCH before training.\n" + _PARTITION_RULE * 24
+)[:1664]
 
 
 def turn(status="continue", **fields):
@@ -182,8 +199,58 @@ def test_prompt_stays_bounded_and_decodable_for_huge_unicode_inputs():
     assert "\ufffd" not in prompt
     assert _OLDER_EVENTS in prompt
     assert _MORE_OBLIGATIONS in prompt
-    assert _MORE_CONSTRAINTS in prompt
+    assert prompt.count(_READ_BRIEF) == 2
     assert _TRUNCATED in prompt
+
+
+def test_live_sized_brief_and_instructions_reach_the_prompt_whole():
+    assert (len(LIVE_BRIEF.encode()), len(LIVE_INSTRUCTIONS.encode())) == (1633, 1664)
+    prompt = turn_prompt(
+        brief=LIVE_BRIEF,
+        owner_constraints=[LIVE_INSTRUCTIONS],
+        checkpoint="c" * (MAX_CHECKPOINT_BYTES * 2),
+        events=[f"event {i} " + "x" * 200 for i in range(40)],
+        obligations=[f"obligation {i} " + "y" * 200 for i in range(10)],
+    )
+    assert f"\nBRIEF\n{LIVE_BRIEF}\n\nOWNER CONSTRAINTS\n{LIVE_INSTRUCTIONS.strip()}\n\n" in prompt
+    # The instructions keep their section lines instead of being folded into one.
+    assert "\n## Jean Zay\n- Stage data" in prompt
+    assert "read_brief" not in prompt
+    assert len(prompt.encode()) < MAX_PROMPT_BYTES
+
+
+def test_every_section_fits_at_its_cap_within_the_hard_bound():
+    action_id = "00000000-0000-4000-8000-000000000000"
+    brief = "b" * MAX_BRIEF_BYTES
+    instructions = "i" * MAX_CONSTRAINTS_BYTES
+    objective = "o" * (MAX_APPROVAL_CONTEXT_BYTES // 2 - 200)
+    prompt = turn_prompt(
+        brief=brief,
+        owner_constraints=[instructions],
+        checkpoint="c" * (MAX_CHECKPOINT_BYTES * 2),
+        events=[f"event {i} " + "x" * 200 for i in range(40)],
+        obligations=[f"obligation {i} " + "y" * 200 for i in range(10)],
+        action_id=action_id,
+        owner_approval=(action_id, objective, objective),
+        project_status="s" * 5000,
+    )
+    assert brief in prompt and instructions in prompt
+    assert "read_brief" not in prompt
+    # The checkpoint still gets its whole share beside a full brief and instructions.
+    assert prompt.count("c") >= MAX_CHECKPOINT_BYTES - len(" [truncated]") - 1
+    assert len(prompt.encode()) < MAX_PROMPT_BYTES
+
+
+def test_brief_and_instructions_beyond_their_caps_name_read_brief():
+    prompt = turn_prompt(
+        brief="b" * (MAX_BRIEF_BYTES + 1), owner_constraints=["i" * (MAX_CONSTRAINTS_BYTES + 1)]
+    )
+    brief = prompt.split("\nBRIEF\n", 1)[1].split("\n\nOWNER CONSTRAINTS\n", 1)[0]
+    instructions = prompt.split("\nOWNER CONSTRAINTS\n", 1)[1].split("\n\nLATEST CHECKPOINT\n", 1)[0]
+    for text, cap in ((brief, MAX_BRIEF_BYTES), (instructions, MAX_CONSTRAINTS_BYTES)):
+        assert text.endswith(_READ_BRIEF)
+        assert len(text.encode()) == cap
+    assert len(prompt.encode()) < MAX_PROMPT_BYTES
 
 
 def test_prompt_keeps_the_newest_events_and_names_the_dropped_older_ones():

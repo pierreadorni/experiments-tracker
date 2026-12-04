@@ -13,6 +13,7 @@ from uuid import uuid4
 import pytest
 from helpers import seed_saved_contract3, seed_saved_contract4
 from scenario import FakeClock
+from test_research_turn_protocol import LIVE_BRIEF, LIVE_INSTRUCTIONS
 from test_research_wakeups import saved_job
 
 from experimenttracker.research import wakeups
@@ -440,6 +441,45 @@ def test_a_request_asked_by_another_turn_queues_nothing(runtime, monkeypatch):
     assert follow_up_turn(store, eid) is None
     assert len(research_actions(store, eid)) == 1
     assert [row["state"] for row in saved_wakeups(store, eid).values()] == ["pending"]
+
+
+def save_instructions(store, eid, text):
+    project_id = store.experiment(eid)["contract"]["project"]["id"]
+    with store.tx() as db:
+        db.execute(
+            "INSERT INTO project_preferences(project_id,instructions,revision,updated_at) VALUES(?,?,1,0) "
+            "ON CONFLICT(project_id) DO UPDATE SET instructions=excluded.instructions,revision=revision+1",
+            (project_id, text),
+        )
+
+
+def test_the_whole_brief_and_current_instructions_reach_first_and_follow_up_turns(runtime, monkeypatch):
+    store, _, _, _ = runtime
+    eid = make_experiment(store)
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET brief=? WHERE id=?", (LIVE_BRIEF, eid))
+    save_instructions(store, eid, LIVE_INSTRUCTIONS)
+
+    first = asked_turn(store, eid)
+
+    assert f"\nBRIEF\n{LIVE_BRIEF}\n" in first["input"]
+    assert f"\nOWNER CONSTRAINTS\n{LIVE_INSTRUCTIONS.strip()}\n" in first["input"]
+    assert "[truncated]" not in first["input"]
+
+    # The owner edits the project instructions while the experiment runs.
+    changed = LIVE_INSTRUCTIONS.replace("$SCRATCH", "$WORK") + "\n## New\n- Never use the prepost partition."
+    save_instructions(store, eid, changed)
+    now = fake_clock(monkeypatch)
+    answer(store, eid)
+    now.advance(60)
+
+    action = follow_up_turn(store, eid)
+
+    assert action is not None and action["id"] != first["id"]
+    assert f"\nBRIEF\n{LIVE_BRIEF}\n" in action["input"]
+    assert f"\nOWNER CONSTRAINTS\n{changed.strip()}\n" in action["input"]
+    assert "$SCRATCH" not in action["input"]
+    assert len(action["input"].encode()) < MAX_PROMPT_BYTES
 
 
 def test_a_long_owner_answer_is_cut_and_marked(runtime, monkeypatch):
