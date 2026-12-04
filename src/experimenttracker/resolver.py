@@ -192,6 +192,8 @@ ABSENT_AFTER_SECONDS = 300  # A readable thread without the turn proves it never
 UNREADABLE_LIMIT = 6  # Consecutive unreadable thread reads before the owner is asked
 RETRY_SECONDS = (15, 30, 60, 120, 240, 300)
 NOT_STARTED = "turn_not_started"
+# Runtime statuses of a turn that ended without a result.
+RESEARCH_TERMINAL_STATUSES = frozenset({"interrupted", "failed"})
 
 
 class TurnResolver:
@@ -267,7 +269,12 @@ class TurnResolver:
         if matches:
             # Only a completed turn is adoptable; a live or terminal matching turn stays
             # with operator reconciliation, exactly as the operator readback reports it.
-            if matches[0]["status"] == "completed":
+            # A research turn the runtime reports interrupted or failed is a known
+            # outcome: its readback settles it as failed and its thread resumes.
+            status = matches[0]["status"]
+            if status == "completed" or (
+                action["phase"] == "research" and status in RESEARCH_TERMINAL_STATUSES
+            ):
                 self.failures.pop(action["id"], None)
                 if integration:
                     await self.workflow.integration_resolver.adopt(action, matches[0]["id"])

@@ -168,6 +168,8 @@ async def reconcile(config, action_id, jobs, turn_id=None):
     try:
         if action_id:
             await workflow.agent.start()
+            # Research readback reads through a ready connection; this command starts no turn.
+            workflow.agent_ready = True
             print(json.dumps(await workflow.reconcile_action(str(action_id), turn_id=turn_id), indent=2))
         if jobs:
             await workflow.observe_jobs()
