@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .. import clock
 from ..core import job_obligations
+from ..progress import newer_progress, read_job_progress
 from ..remote import TransferPending
 from ..store import encode
 from ..tfevents import read_previews
@@ -132,6 +133,33 @@ def _dependency_error(store, job, observed):
     return None
 
 
+def _publish_progress(workflow, job, sample):
+    """Persist a strictly newer telemetry sample; it never wakes the agent."""
+    previous = json.loads(job["progress"]) if job.get("progress") else None
+    progress = newer_progress(previous, sample)
+    if progress == previous:
+        return
+    with workflow.store.tx() as db:
+        saved = job_obligations.locked_job(db, job, "state", "progress")
+        if saved is None or saved["state"] != "submitted":
+            return
+        db.execute("UPDATE jobs SET progress=? WHERE intent_id=?", (encode(progress), job["intent_id"]))
+        workflow.store.emit(db, job["experiment_id"], "job_progress", {"job_id": job["job_id"]})
+
+
+async def _observe_local_progress(workflow, job, observed):
+    if not job.get("execution_root"):
+        return
+    started_at = getattr(observed, "started_at", None) or job.get("started_at")
+    sample = await asyncio.to_thread(
+        read_job_progress,
+        Path(job["execution_root"]),
+        {**job, "started_at": started_at},
+        now=clock.now(),
+    )
+    _publish_progress(workflow, job, sample)
+
+
 def _settle_terminal(workflow, job, *, state, scheduler_state, exit_code, ended_at, error):
     """Persist scheduler-terminal evidence, its automatic result and its exact wake at once.
 
@@ -203,6 +231,10 @@ async def observe(workflow, experiment, job):
         error = _dependency_error(store, job, observed) or f"{observed.state}: {observed.exit_code}"
     else:
         _record_active(workflow, job, observed)
+        try:
+            await _observe_local_progress(workflow, job, observed)
+        except Exception as exc:
+            log.debug("Optional job progress unavailable for %s (%s)", job["intent_id"], type(exc).__name__)
         return None
 
     return _settle_terminal(
@@ -304,6 +336,13 @@ async def observe_remote(workflow, experiment, job):
                 _publish_tensorboard(workflow, job, preview)
         except Exception as exc:
             log.debug("Optional job preview unavailable for %s (%s)", job["intent_id"], type(exc).__name__)
+        try:
+            started_at = getattr(observed, "started_at", None) or job.get("started_at")
+            sample = await scheduler.fetch_progress({**job, "started_at": started_at}, now=clock.now())
+        except Exception as exc:
+            log.debug("Optional job progress unavailable for %s (%s)", job["intent_id"], type(exc).__name__)
+        else:
+            _publish_progress(workflow, job, sample)
     if observed.state == "COMPLETED" and observed.exit_code == "0:0":
         # Accounting may expose the exit status before its terminal timestamp.
         if observed.ended_at is None:

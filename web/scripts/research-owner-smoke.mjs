@@ -49,18 +49,18 @@ try {
   await page.getByRole('button', { name: 'Open workspace' }).click();
   await page.goto(new URL(`/?experiment=${experimentId}`, target).href);
   await page.getByRole('heading', { name: 'Synthetic C4 approval UI acceptance.' }).waitFor();
-  await page.getByRole('heading', { name: 'Research activity' }).waitFor();
-  await page.getByText('1 turn', { exact: true }).waitFor();
-  await page.getByText('Turn 1', { exact: true }).waitFor();
+  const now = page.getByRole('region', { name: 'Now', exact: true });
+  await now.getByText('Turn 1', { exact: true }).waitFor();
+  await now.getByText(/Checkpoint version 1 · \d+ bytes · saved/).waitFor();
   await page
-    .getByRole('region', { name: 'Checkpoint status' })
-    .getByText(/Version 1 · \d+ bytes · saved/)
-    .waitFor();
-  await page
-    .getByRole('region', { name: 'Research jobs' })
+    .getByRole('region', { name: 'Jobs', exact: true })
     .getByText('No jobs submitted.')
     .waitFor();
   await page.getByText('Proposed objective:', { exact: false }).waitFor();
+  // The open owner decision comes before the tabs, not after the Progress panels.
+  const decisionTop = (await page.locator('.decision.needs-you').boundingBox())?.y;
+  const tabsTop = (await page.getByRole('tablist', { name: 'Experiment views' }).boundingBox())?.y;
+  assert.ok(decisionTop !== undefined && tabsTop !== undefined && decisionTop < tabsTop);
   assert.equal(await page.getByText('May this exact objective proceed?').count(), 1);
   assert.equal(await page.getByText('Run the bounded synthetic CPU comparison only.').count(), 1);
   assert.equal(await page.getByText(/PRIVATE CHECKPOINT/).count(), 0);

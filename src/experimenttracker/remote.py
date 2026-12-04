@@ -937,6 +937,28 @@ class RemoteSlurmScheduler(SlurmScheduler):
 
         return await self.transfer("down", download, identity=identity, result_path=name)
 
+    async def fetch_progress(self, job, *, now):
+        """Read the latest ``ET_PROGRESS`` sample from this job's remote stdout tail.
+
+        Only the bounded tail of the exact saved ``et-<intent>-<job>.out`` is read,
+        base64-wrapped so the final newline and partial UTF-8 survive transport.
+        """
+        import base64
+
+        from .progress import LOG_TAIL_BYTES, job_log_name, parse_job_progress
+
+        name = job_log_name(job)
+        if name is None:
+            return None
+        layout = await self.resolve()
+        path = str(Path(layout["remote_run"]) / name)
+        script = f'test -f "$1" && tail -c {LOG_TAIL_BYTES} "$1" | base64 -w0 || true'
+        encoded = await self.remote_command("sh", "-c", script, "sh", path, timeout=20)
+        if not encoded or len(encoded) > 4 * ((LOG_TAIL_BYTES + 2) // 3):
+            return None
+        data = base64.b64decode(encoded, validate=True)
+        return parse_job_progress(data, job, now=now, truncated=len(data) >= LOG_TAIL_BYTES)
+
     async def fetch_event_preview(self, job):
         import base64
 

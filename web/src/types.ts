@@ -39,6 +39,7 @@ export type Job = {
   error?: string | null;
   intent_id: string;
   stage_id: string;
+  label?: string | null;
   job_id: string | null;
   scheduler_state: string | null;
   state: string;
@@ -160,6 +161,7 @@ export type Experiment = {
     summary?: string;
     next?: string;
   }[];
+  research_turn_count?: number;
   research_checkpoint?: { version: number; bytes: number; created_at: number } | null;
   report_versions?: ReportVersion[];
   deleted_at?: number | null;

@@ -18,6 +18,7 @@ MAX_DEPENDENCIES = 32
 MAX_INPUTS = 16
 MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_INPUTS_BYTES = 16 * 1024 * 1024
+MAX_LABEL_CHARS = 80
 
 
 class SubmitJobRequest(StrictModel):
@@ -25,6 +26,11 @@ class SubmitJobRequest(StrictModel):
     approval_request_id: UUID
     objective: str = Field(min_length=1, max_length=2000)
     name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$")
+    label: str | None = Field(
+        default=None,
+        max_length=MAX_LABEL_CHARS,
+        description="Short human-readable job name shown to the owner, e.g. 'baseline B · train · seed 1'.",
+    )
     command: list[Annotated[str, Field(max_length=4096)]] = Field(min_length=1, max_length=128)
     resources: JobResources
     result_file: str | None = Field(default=None, max_length=MAX_RESULT_PATH_CHARS)
@@ -58,6 +64,15 @@ class SubmitJobRequest(StrictModel):
             raise ValueError("depends_on must contain unique job intent UUIDs")
         return values
 
+    @field_validator("label")
+    @classmethod
+    def valid_label(cls, value):
+        if value is None:
+            return None
+        if not value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("label must be one nonblank line")
+        return value.strip()
+
     @field_validator("result_file")
     @classmethod
     def valid_result_file(cls, value):
@@ -72,7 +87,7 @@ class SubmitJobRequest(StrictModel):
 
     def saved_request(self):
         # Keep historical receipts stable when newer optional fields are absent.
-        absent = {name for name in ("result_file", "tensorboard") if getattr(self, name) is None}
+        absent = {name for name in ("label", "result_file", "tensorboard") if getattr(self, name) is None}
         saved = self.model_dump(mode="json", exclude=absent)
         for name in ("depends_on", "inputs"):
             if not saved[name]:

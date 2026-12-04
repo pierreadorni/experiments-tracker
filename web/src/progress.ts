@@ -358,3 +358,55 @@ export function stageIndicator(exp: Experiment, stage: Stage): string {
   if (stage.state === 'running') return exp.hold_reason ? 'waiting' : 'running';
   return 'pending';
 }
+
+// Contract 4 jobs have a saved label or slug name; never show an intent UUID.
+export function researchJobLabel(job: Job): string {
+  if (job.label) return job.label;
+  if (!job.stage_id.startsWith('research-')) return job.stage_id;
+  return job.job_id ? `Job ${job.job_id}` : 'Job awaiting scheduler ID';
+}
+
+export type ResearchJobGroup = 'running' | 'queued' | 'done' | 'failed';
+
+export function researchJobGroup(job: Job): ResearchJobGroup {
+  if (['submitting', 'submitted'].includes(job.state))
+    return ['RUNNING', 'COMPLETING'].includes(job.scheduler_state || '') ? 'running' : 'queued';
+  return job.state === 'complete' ? 'done' : 'failed';
+}
+
+const jobRecency = (job: Job) => job.ended_at || job.started_at || job.created_at;
+
+// Active jobs first (running, then queued), then finished; newest first within each group.
+export function researchJobGroups(jobs: Job[]) {
+  const groups: Record<ResearchJobGroup, Job[]> = { running: [], queued: [], done: [], failed: [] };
+  for (const job of jobs) groups[researchJobGroup(job)].push(job);
+  const recent = (a: Job, b: Job) => jobRecency(b) - jobRecency(a);
+  return {
+    active: [...groups.running.sort(recent), ...groups.queued.sort(recent)],
+    finished: [...groups.done, ...groups.failed].sort(recent),
+    counts: {
+      running: groups.running.length,
+      queued: groups.queued.length,
+      done: groups.done.length,
+      failed: groups.failed.length,
+    },
+  };
+}
+
+type ResearchTurn = NonNullable<Experiment['research_turns']>[number];
+
+export function researchTurnStatus(turn: ResearchTurn): {
+  text: string;
+  tone: 'active' | 'held' | 'success' | 'danger' | '';
+} {
+  if (['dispatching', 'running', 'received'].includes(turn.state))
+    return { text: 'Agent working', tone: 'active' };
+  if (turn.state === 'pending') return { text: 'Turn queued', tone: '' };
+  if (turn.state === 'uncertain') return { text: 'Checking turn outcome', tone: 'held' };
+  if (turn.status === 'needs_owner') return { text: 'Waiting for you', tone: 'held' };
+  if (turn.status === 'wait') return { text: 'Waiting for jobs or a timer', tone: '' };
+  if (turn.status === 'continue') return { text: 'Continuing', tone: 'active' };
+  if (turn.status === 'done') return { text: 'Done', tone: 'success' };
+  if (turn.state === 'failed') return { text: 'Turn failed', tone: 'danger' };
+  return { text: turn.state.replaceAll('_', ' '), tone: '' };
+}

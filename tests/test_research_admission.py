@@ -27,6 +27,15 @@ def test_submit_schema_refuses_invalid_argv(command):
         SubmitJobRequest.model_validate({**payload(), "command": command})
 
 
+def test_label_is_optional_and_saved_only_when_given():
+    assert "label" not in SubmitJobRequest.model_validate(payload()).saved_request()
+    labelled = SubmitJobRequest.model_validate({**payload(), "label": "  baseline B · train · seed 1 "})
+    assert labelled.saved_request()["label"] == "baseline B · train · seed 1"
+    for label in ("", "   ", "two\nlines", "x" * 81):
+        with pytest.raises(ValidationError):
+            SubmitJobRequest.model_validate({**payload(), "label": label})
+
+
 def test_autopilot_member_policy_adds_compute_authority(runtime, monkeypatch):
     store, scheduler, _, workflow = runtime
     eid, approval_id, objective = request_fixture(store)
