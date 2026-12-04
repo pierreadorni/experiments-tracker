@@ -397,3 +397,71 @@ async def test_scripted_remote_send_recovery_and_result_wakeup_once(runtime, tmp
         == 1
     )
     assert len(machines.jobs) == 1 and len(machines.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_remote_chain_gates_on_the_saved_parent_job_id_in_one_turn(runtime, tmp_path, monkeypatch):
+    """A Jean Zay dependent job is sent with afterok on its active parent's exact job ID."""
+    store, _, _, workflow = runtime
+    _, eid, action, request = setup_request(workflow, tmp_path)
+    request["result_file"] = "results/result.json"
+    Path(workflow.workspaces.branch_checkout(eid), "comparison.py").write_text("print('synthetic')\n")  # noqa: ASYNC240
+    store.command(
+        uuid4(), "answer", {"pending_request_id": request["approval_request_id"], "answer": "accept"}, eid=eid
+    )
+    workflow.config.mode = "live"
+    workflow.config.slurm.max_concurrent_jobs = 2
+    contract = store.experiment(eid)["contract"]
+    contract["execution"] = {
+        "context": "jean-zay",
+        "ssh_host": "jz",
+        "remote_project": str(tmp_path / "remote"),
+        "accounting_lag_seconds": 60,
+        "poll_seconds": 600,
+    }
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET contract=? WHERE id=?", (json.dumps(contract), eid))
+    fake_clock(monkeypatch)
+    machines = Machines(monkeypatch, store)
+    pool = workflow.agent_pool
+    pool.claim(
+        role="research",
+        source_table="agent_actions",
+        row=action,
+        owner=("experiment", eid),
+        slot=pool.primary,
+    )
+
+    parent = await workflow.controller.call(eid, "submit_job", request)
+    child_request = {**request, "request_id": str(uuid4()), "depends_on": [parent["intent_id"]]}
+    child = await workflow.controller.call(eid, "submit_job", child_request)
+
+    assert (parent["job_id"], child["job_id"]) == ("101", "102")
+    sent = []
+    for call in machines.calls:
+        if call[0] != "ssh" or "sbatch" not in call[-1]:
+            continue
+        command = shlex.split(call[-1])[2]
+        if "; done; " in command:
+            command = command.split("; done; ", 1)[1]
+        sent.append(shlex.split(command))
+    parent_send, child_send = [argv for argv in sent if "--test-only" not in argv]
+    assert not any(arg.startswith("--dependency") for arg in parent_send)
+    assert child_send[child_send.index("--comment") + 1] == child["intent_id"]
+    assert child_send[-3:-1] == ["--dependency=afterok:101", "--kill-on-invalid-dep=yes"]
+    # The read-only preflight validates resources only; the gate is part of the send.
+    assert not any(arg.startswith("--dependency") for argv in sent if "--test-only" in argv for arg in argv)
+
+    layouts = {
+        row["intent_id"]: json.loads(row["execution_manifest"])["execution"]["layout"]
+        for row in store.rows("SELECT intent_id,execution_manifest FROM jobs WHERE experiment_id=?", (eid,))
+    }
+    wrapper = Path(layouts[child["intent_id"]]["remote_run"], "c4-source", "job.sh").read_text()  # noqa: ASYNC240
+    exported = next(
+        line for line in wrapper.splitlines() if line.startswith("export EXPERIMENT_DEPENDENCIES=")
+    )
+    assert json.loads(shlex.split(exported.removeprefix("export EXPERIMENT_DEPENDENCIES="))[0]) == {
+        parent["intent_id"]: layouts[parent["intent_id"]]["remote_run"]
+    }
+    parent_wrapper = Path(layouts[parent["intent_id"]]["remote_run"], "c4-source", "job.sh").read_text()  # noqa: ASYNC240
+    assert "EXPERIMENT_DEPENDENCIES" not in parent_wrapper

@@ -107,7 +107,7 @@ UPDATE_REPORT_DESCRIPTION = (
 RESEARCH_TOOLS = [
     tool_from_model(
         "submit_job",
-        "Submit one locally scoped research job after exact owner approval. Optionally declare result_file as the bounded relative path register_result must use for this job. Repeating a request_id adopts the saved outcome and never resubmits an uncertain job.",
+        "Submit one locally scoped research job after exact owner approval. Optionally declare result_file as the bounded relative path register_result must use for this job. To chain stages (for example train then evaluate), submit each stage in the same turn and list the earlier receipts' intent_ids in depends_on: Slurm starts the job only after they succeed and cancels it if one fails, so you need no wake between stages. Repeating a request_id adopts the saved outcome and never resubmits an uncertain job.",
         SubmitJobRequest,
     ),
     tool_from_model(

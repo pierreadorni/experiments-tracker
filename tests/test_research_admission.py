@@ -146,3 +146,55 @@ def test_admission_requires_real_owner_approval_and_preserves_argv(runtime):
         preflight(workflow, eid, action, request)
     assert scheduler.submissions == agent.calls == 0
     assert not store.rows("SELECT intent_id FROM jobs")
+
+
+def test_admission_accepts_active_dependencies_on_the_same_route_only(runtime):
+    store, scheduler, agent, workflow = runtime
+    eid, approval_id, objective = request_fixture(store)
+    with store.tx() as db:
+        db.execute(
+            "UPDATE experiments SET thread_id='thread',contract=json_set(contract,'$.branch_workspace',1) WHERE id=?",
+            (eid,),
+        )
+        db.execute(
+            "UPDATE agent_actions SET state='running',thread_id='thread',turn_id='turn' WHERE experiment_id=?",
+            (eid,),
+        )
+    action = store.one("SELECT * FROM agent_actions WHERE experiment_id=?", (eid,))
+    store.command(uuid4(), "answer", {"pending_request_id": approval_id, "answer": "accept"}, eid=eid)
+    workflow.config.slurm.max_concurrent_jobs = None
+    parents = {}
+    for name, state, job_id in (("queued", "submitted", "41"), ("done", "complete", "40")):
+        parents[name] = str(uuid4())
+        with store.tx() as db:
+            db.execute(
+                "INSERT INTO stages(experiment_id,id,updated_at) VALUES(?,?,1)",
+                (eid, "research-" + parents[name]),
+            )
+            db.execute(
+                "INSERT INTO jobs(intent_id,experiment_id,stage_id,state,job_id,script_hash,resources,"
+                "snapshot_hash,created_at,execution_manifest) VALUES(?,?,?,?,?,'manual','{}','synthetic',1,?)",
+                (parents[name], eid, "research-" + parents[name], state, job_id, '{"executor":"slurm"}'),
+            )
+    request = {**payload(approval_id, objective), "depends_on": list(parents.values())}
+    assert [str(value) for value in preflight(workflow, eid, action, request).depends_on] == list(
+        parents.values()
+    )
+    assert store.rows("SELECT intent_id FROM jobs WHERE intent_id=?", (request["request_id"],)) == []
+
+    # A parent saved terminal without success can never satisfy afterok.
+    with store.tx() as db:
+        db.execute("UPDATE jobs SET state='failed' WHERE intent_id=?", (parents["queued"],))
+    with pytest.raises(ValueError, match=f"dependency {parents['queued']} is failed"):
+        preflight(workflow, eid, action, request)
+    with store.tx() as db:
+        db.execute(
+            "UPDATE jobs SET state='submitted',execution_manifest=? WHERE intent_id=?",
+            (
+                '{"executor":"slurm","execution":{"context":"jean-zay","layout":{"host":"jz"}}}',
+                parents["queued"],
+            ),
+        )
+    with pytest.raises(ValueError, match="different execution route"):
+        preflight(workflow, eid, action, request)
+    assert scheduler.submissions == agent.calls == 0

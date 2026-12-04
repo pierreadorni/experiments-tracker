@@ -100,6 +100,37 @@ def _record_active(workflow, job, observed):
             )
 
 
+def _dependency_error(store, job, observed):
+    """Name the dependency that made Slurm cancel this job (kill-on-invalid-dep)."""
+    if observed.state != "CANCELLED":
+        return None
+    request = json.loads(job.get("execution_manifest") or "{}").get("research_request") or {}
+    if not request.get("depends_on"):
+        return None
+    contract = store.experiment(job["experiment_id"])["contract"] or {}
+    if any(
+        saved.get("intent_id") == job["intent_id"] for saved in contract.get("job_cancellations", {}).values()
+    ):
+        return None  # A requested cancellation keeps its own scheduler evidence.
+    unfinished = None
+    for intent in request.get("depends_on") or ():
+        saved = store.one(
+            "SELECT state FROM jobs WHERE intent_id=? AND experiment_id=?", (intent, job["experiment_id"])
+        )
+        state = saved["state"] if saved else None
+        if state in ("failed", "cancelled"):
+            outcome = "failed" if state == "failed" else "was cancelled"
+            return f"dependency {intent} {outcome}; Slurm cancelled this dependent job"
+        if state != "complete" and unfinished is None:
+            unfinished = intent
+    if unfinished is not None:
+        return (
+            f"dependency {unfinished} had not completed successfully when Slurm cancelled this "
+            f"dependent job ({observed.state}: {observed.exit_code})"
+        )
+    return None
+
+
 def _settle_terminal(workflow, job, *, state, scheduler_state, exit_code, ended_at, error):
     """Persist scheduler-terminal evidence and its exact wake as one transaction."""
     store = workflow.store
@@ -158,7 +189,8 @@ async def observe(workflow, experiment, job):
         state = "complete" if observed.exit_code == "0:0" else "failed"
         error = None if state == "complete" else f"job exit {observed.exit_code}"
     elif observed.state in _TERMINAL_BAD:
-        state, error = "failed", f"{observed.state}: {observed.exit_code}"
+        state = "failed"
+        error = _dependency_error(store, job, observed) or f"{observed.state}: {observed.exit_code}"
     else:
         _record_active(workflow, job, observed)
         return None
@@ -294,7 +326,7 @@ async def observe_remote(workflow, experiment, job):
         error = (
             f"job exit {observed.exit_code}"
             if observed.state == "COMPLETED"
-            else f"{observed.state}: {observed.exit_code}"
+            else _dependency_error(store, job, observed) or f"{observed.state}: {observed.exit_code}"
         )
         return _settle_terminal(
             workflow,
