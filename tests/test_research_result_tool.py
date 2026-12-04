@@ -170,3 +170,40 @@ def test_register_result_requires_saved_attempt_under_experiment_root(runtime, t
     (outside / "results.json").write_text(json.dumps(RESULT))
     with pytest.raises(ValueError, match="contained under"):
         register_result(workflow, store.experiment(eid), action, request(intent))
+
+
+def test_register_result_adopts_the_automatic_receipt_of_its_job(runtime, tmp_path):
+    from experimenttracker.research import result_tool
+
+    store, _, _, workflow = runtime
+    eid = saved_contract4(store)
+    action = active_turn(store, eid)
+    intent = str(uuid4())
+    root = workflow.projects.base_root(eid) / "attempts" / intent
+    root.mkdir(parents=True)
+    add_saved_job(store, eid, intent, root)
+    manifest = {
+        "executor": "slurm",
+        "research_action_id": "submitting-turn",
+        "research_request": {"result_file": "declared.json"},
+    }
+    with store.tx() as db:
+        db.execute("UPDATE jobs SET execution_manifest=? WHERE intent_id=?", (json.dumps(manifest), intent))
+    (root / "declared.json").write_text(json.dumps(RESULT))
+    job = store.one("SELECT * FROM jobs WHERE intent_id=?", (intent,))
+    prepared = result_tool.prepare_automatic(workflow, job)
+    with store.tx() as db:
+        automatic = result_tool.save_automatic(store, db, job, prepared)
+        assert result_tool.save_automatic(store, db, job, prepared) == automatic
+    assert automatic["request_id"] == result_tool.automatic_request_id(intent)
+
+    # A later call, with its own or the automatic request_id, adopts the saved receipt.
+    assert (
+        register_result(workflow, store.experiment(eid), action, request(intent, "declared.json"))
+        == automatic
+    )
+    adopted = {"request_id": automatic["request_id"], "intent_id": intent, "path": "declared.json"}
+    assert register_result(workflow, store.experiment(eid), action, adopted) == automatic
+    with pytest.raises(ValueError, match="exact job intent declaration"):
+        register_result(workflow, store.experiment(eid), action, request(intent, "other.json"))
+    assert len(store.rows("SELECT * FROM events WHERE kind='research_result_registered'")) == 1

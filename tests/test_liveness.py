@@ -235,3 +235,36 @@ def test_an_unsupported_saved_responsibility_is_reported_not_raised(store):
     obligation_id = f"agent-action:{action_id}:0"
     run(store, "UPDATE obligations SET owner='owner' WHERE id=?", (obligation_id,))
     assert cause(inspect(store, 100.0), obligation_id) == "unsupported_responsibility"
+
+
+def test_a_successful_jobs_wakeup_waits_for_its_batch_without_becoming_overdue(store):
+    from experimenttracker.research import wakeups
+    from experimenttracker.store import encode
+
+    eid = seed_saved_contract4(store, "Synthetic batch")
+    manifest = encode({"executor": "slurm", "research_action_id": "turn-action"})
+    done, running = str(uuid4()), str(uuid4())
+    with store.tx() as db:
+        for attempt, intent_id in enumerate((done, running), 1):
+            db.execute(
+                "INSERT OR IGNORE INTO stages(experiment_id,id,updated_at) VALUES(?,'research',1)", (eid,)
+            )
+            db.execute(
+                "INSERT INTO jobs(intent_id,experiment_id,stage_id,attempt,state,job_id,script_hash,resources,"
+                "snapshot_hash,created_at,execution_manifest) VALUES(?,?,'research',?,'submitted',?,'s','{}','c',1,?)",
+                (intent_id, eid, attempt, str(attempt), manifest),
+            )
+            job_obligations.sync_job(db, intent_id)
+    run(store, "UPDATE jobs SET state='complete' WHERE intent_id=?", (done,))
+    with store.tx() as db:
+        saved = wakeups.record(store, eid, wakeups.JOB_TERMINAL, done, db=db, now=100.0)
+    obligation_id = f"wakeup:{saved['wakeup_id']}:0"
+    # The batch's active job owns the wait; the saved due time is not a deadline.
+    assert cause(inspect(store, 10_000.0), obligation_id) is None
+    assert cause(inspect(store, 10_000.0), f"job:{running}:0") is None
+
+    run(store, "UPDATE jobs SET state='complete' WHERE intent_id=?", (running,))
+    with store.tx() as db:
+        wakeups.record(store, eid, wakeups.JOB_TERMINAL, running, db=db, now=20_000.0)
+    assert cause(inspect(store, 20_120.0), obligation_id) is None
+    assert cause(inspect(store, 20_121.0), obligation_id) == "overdue"

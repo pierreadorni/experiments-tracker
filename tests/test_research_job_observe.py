@@ -708,3 +708,87 @@ async def test_requested_cancellation_of_a_dependent_job_keeps_scheduler_evidenc
         store.one("SELECT error FROM jobs WHERE intent_id=?", (job["intent_id"],))["error"]
         == "CANCELLED: 0:0"
     )
+
+
+RESULT = {
+    "schema_version": 1,
+    "protocol": "Synthetic held-out readout",
+    "metrics": [{"name": "accuracy", "variant": "baseline", "value": 0.5, "unit": ""}],
+}
+
+
+def declared_batch(store, workflow, eid, batch, *, result_file="result.json"):
+    """Save one submitted research job of ``batch`` with its exact attempt root."""
+    from uuid import uuid4
+
+    from experimenttracker.core import job_obligations
+
+    intent = str(uuid4())
+    root = workflow.projects.base_root(eid) / "attempts" / intent
+    root.mkdir(parents=True)
+    manifest = {
+        "executor": "slurm",
+        "research_action_id": batch,
+        "research_request": {"result_file": result_file},
+    }
+    with store.tx() as db:
+        db.execute(
+            "INSERT INTO stages(experiment_id,id,updated_at) VALUES(?,?,1)", (eid, "research-" + intent)
+        )
+        db.execute(
+            "INSERT INTO jobs(intent_id,experiment_id,stage_id,attempt,state,job_id,script_hash,resources,"
+            "snapshot_hash,created_at,execution_root,execution_manifest) "
+            "VALUES(?,?,?,1,'submitted',?,'manual','{}','synthetic',1,?,?)",
+            (intent, eid, "research-" + intent, intent[:8], str(root), encode(manifest)),
+        )
+        job_obligations.sync_job(db, intent)
+    return store.one("SELECT * FROM jobs WHERE intent_id=?", (intent,)), root
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid", [True, False], ids=["registered", "invalid"])
+async def test_a_successful_job_registers_its_declared_result_or_wakes_on_failure(runtime, valid):
+    from experimenttracker.research import result_tool
+    from experimenttracker.research.session import _job_events
+
+    store, _, _, workflow = runtime
+    eid = seed_saved_contract4(store, "synthetic automatic result")
+    exp = store.experiment(eid)
+    batch = "submitting-turn"
+    job, root = declared_batch(store, workflow, eid, batch)
+    declared_batch(store, workflow, eid, batch)  # still running in the same batch
+    (root / "result.json").write_text(json.dumps(RESULT) if valid else '{"metrics": []}')
+    workflow.scheduler_for = lambda *_: FakeScheduler(
+        SimpleNamespace(state="COMPLETED", exit_code="0:0", ended_at=9)
+    )
+
+    settled = await job_observe.observe(workflow, exp, job)
+
+    assert settled["state"] == "complete"
+    receipt = result_tool.automatic_receipt(store.db, eid, job["intent_id"])
+    due = wakeups.due(store, eid, now=10**12)
+    if valid:
+        assert settled["error"] is None
+        assert receipt["request_id"] == result_tool.automatic_request_id(job["intent_id"])
+        assert (receipt["action_id"], receipt["source"]) == (batch, "result.json")
+        assert json.loads((root.parents[1] / receipt["name"]).read_text())["metrics"][0]["value"] == 0.5
+        # A successful job of an unfinished batch saves its wake but owes no turn yet.
+        assert due == []
+    else:
+        assert receipt is None
+        assert settled["error"].startswith("Automatic result registration failed: result.json is invalid")
+        assert [item["source_id"] for item in due] == [job["intent_id"]]
+    assert len(store.rows("SELECT * FROM agent_wakeups WHERE experiment_id=?", (eid,))) == 1
+    saved = store.one("SELECT * FROM agent_wakeups WHERE experiment_id=?", (eid,))
+    evidence = [{"event": wakeups.JOB_TERMINAL, "source_id": job["intent_id"], "wakeup_id": saved["id"]}]
+    store.update(eid, thread_id="thread")
+    with store.tx() as db:
+        lines, _ = _job_events(
+            db, store.experiment(eid), {"thread_id": "thread", "turn_id": "turn"}, evidence
+        )
+    expected = (
+        f"registered automatically as request_id {receipt['request_id']}"
+        if valid
+        else "Automatic result registration failed"
+    )
+    assert expected in lines[0]

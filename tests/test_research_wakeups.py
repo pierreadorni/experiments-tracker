@@ -299,3 +299,177 @@ def test_restart_keeps_the_saved_window_and_binds_it(runtime, monkeypatch):
         {**saved, "state": "queued", "action_id": action["id"]}
     ]
     reopened.close()
+
+
+def batch_job(store, eid, batch, *, state="submitted", error=None):
+    """Save one research job submitted by the research action ``batch``."""
+    intent = saved_job(store, eid, state=state)
+    manifest = encode({"executor": "slurm", "research_action_id": batch})
+    with store.tx() as db:
+        db.execute(
+            "UPDATE jobs SET execution_manifest=?,error=? WHERE intent_id=?", (manifest, error, intent)
+        )
+    return intent
+
+
+def end(store, eid, intent, state="complete", error=None):
+    """Save the job terminal and record its exact wake, as the observer does."""
+    with store.tx() as db:
+        db.execute("UPDATE jobs SET state=?,error=? WHERE intent_id=?", (state, error, intent))
+        return wakeups.record(store, eid, wakeups.JOB_TERMINAL, intent, db=db)
+
+
+def due_jobs(store, eid):
+    return {item["source_id"] for item in wakeups.due(store, eid)}
+
+
+def settled(store, eid, action):
+    """Settle the queued turn as a wait on the saved thread."""
+    with store.tx() as db:
+        db.execute(
+            "UPDATE agent_actions SET state='completed',thread_id='saved-thread',turn_id='saved-turn',result=? "
+            "WHERE id=?",
+            (encode({"status": "wait", "summary": "Waiting", "next": "batch"}), action["id"]),
+        )
+    store.update(eid, thread_id="saved-thread")
+
+
+def test_a_batch_wakes_once_after_its_last_job_with_all_its_evidence(runtime, monkeypatch):
+    from experimenttracker.research.session import follow_up_turn
+
+    store, _, _, _ = runtime
+    eid, action = contract_four(store)
+    settled(store, eid, action)
+    now = fake_clock(monkeypatch)
+    jobs = [batch_job(store, eid, action["id"]) for _ in range(3)]
+
+    end(store, eid, jobs[0])
+    now.advance(100)
+    end(store, eid, jobs[1])
+    now.advance(3600)
+    # Two successful jobs of an unfinished batch are saved but owe no turn.
+    assert due_jobs(store, eid) == set()
+    assert follow_up_turn(store, eid) is None
+
+    last = end(store, eid, jobs[2])
+    now.advance(59)
+    assert due_jobs(store, eid) == set()
+    now.advance(1)
+    # The whole batch shares the last job's window and one turn sees all of it.
+    assert [item["due_at"] for item in wakeups.due(store, eid)][-1] == last["due_at"]
+    assert due_jobs(store, eid) == set(jobs)
+    turn = follow_up_turn(store, eid)
+    assert all(f"Job {intent}: complete" in turn["input"] for intent in jobs)
+    assert {row["state"] for row in saved_wakeups(store, eid)} == {"queued"}
+    assert follow_up_turn(store, eid) is None
+
+
+def test_a_failure_wakes_before_its_batch_ends(runtime, monkeypatch):
+    store, _, _, _ = runtime
+    eid, action = contract_four(store)
+    now = fake_clock(monkeypatch)
+    done, failed, running = (batch_job(store, eid, action["id"]) for _ in range(3))
+
+    end(store, eid, done)
+    now.advance(100)
+    end(store, eid, failed, "failed", "job exit 1:0")
+    now.advance(60)
+
+    assert due_jobs(store, eid) == {failed}
+    with pytest.raises(Conflict, match="batch end"):
+        wakeups.consume(store, eid, [wakeups.wakeup_id(eid, wakeups.JOB_TERMINAL, done)], action["id"])
+    end(store, eid, running, "cancelled")
+    now.advance(60)
+    assert due_jobs(store, eid) == {done, failed, running}
+
+
+def test_the_last_active_job_releases_every_batch(runtime, monkeypatch):
+    store, _, _, _ = runtime
+    eid, action = contract_four(store)
+    now = fake_clock(monkeypatch)
+    first, second = str(uuid4()), str(uuid4())
+    alone = batch_job(store, eid, first)
+    early, late = batch_job(store, eid, second), batch_job(store, eid, second)
+
+    end(store, eid, early)
+    end(store, eid, alone)
+    now.advance(60)
+    # The first batch is finished; the second still has an active job.
+    assert due_jobs(store, eid) == {alone}
+    now.advance(600)
+    end(store, eid, late)
+    now.advance(60)
+    assert due_jobs(store, eid) == {alone, early, late}
+    assert not store.rows(
+        "SELECT 1 FROM jobs WHERE experiment_id=? AND state NOT IN ('complete','failed','cancelled')", (eid,)
+    )
+
+
+def test_a_failed_automatic_registration_wakes_like_a_failure(runtime, monkeypatch):
+    store, _, _, _ = runtime
+    eid, action = contract_four(store)
+    now = fake_clock(monkeypatch)
+    registered, unregistered, running = (batch_job(store, eid, action["id"]) for _ in range(3))
+
+    end(store, eid, registered)
+    end(store, eid, unregistered, error="Automatic result registration failed: result.json is invalid")
+    now.advance(60)
+
+    assert due_jobs(store, eid) == {unregistered}
+    assert running not in due_jobs(store, eid)
+
+
+def test_a_chain_queued_in_one_turn_is_one_batch(runtime, monkeypatch):
+    store, _, _, _ = runtime
+    eid, action = contract_four(store)
+    now = fake_clock(monkeypatch)
+    train, evaluate = batch_job(store, eid, action["id"]), batch_job(store, eid, action["id"])
+
+    end(store, eid, train)
+    now.advance(3600)
+    # The dependent evaluation still runs, so the trained parent owes no turn.
+    assert due_jobs(store, eid) == set()
+    end(store, eid, evaluate)
+    now.advance(60)
+    assert due_jobs(store, eid) == {train, evaluate}
+
+
+def test_a_failed_parent_and_its_slurm_cancelled_child_each_wake_as_failures(runtime, monkeypatch):
+    store, _, _, _ = runtime
+    eid, action = contract_four(store)
+    now = fake_clock(monkeypatch)
+    train, evaluate, sibling = (batch_job(store, eid, action["id"]) for _ in range(3))
+
+    end(store, eid, train, "failed", "FAILED: 1:0")
+    now.advance(60)
+    assert due_jobs(store, eid) == {train}
+    end(store, eid, evaluate, "failed", f"dependency {train} failed; Slurm cancelled this dependent job")
+    now.advance(60)
+    assert due_jobs(store, eid) == {train, evaluate}
+    assert sibling not in due_jobs(store, eid)
+
+
+def test_an_interrupted_turn_continues_without_binding_an_unfinished_batch(runtime, monkeypatch):
+    from experimenttracker.research.session import follow_up_turn
+
+    store, _, _, _ = runtime
+    eid, action = contract_four(store)
+    store.update(eid, thread_id="saved-thread")
+    with store.tx() as db:
+        db.execute(
+            "UPDATE agent_actions SET state='failed',thread_id='saved-thread',turn_id='saved-turn',"
+            "error='turn interrupted: synthetic' WHERE id=?",
+            (action["id"],),
+        )
+    now = fake_clock(monkeypatch)
+    done, running = batch_job(store, eid, action["id"]), batch_job(store, eid, action["id"])
+    end(store, eid, done)
+    now.advance(3600)
+
+    continuation = follow_up_turn(store, eid)
+
+    assert continuation is not None and continuation["id"] != action["id"]
+    assert f"Job {done}" not in continuation["input"]
+    wake = wakeups.wakeup_id(eid, wakeups.JOB_TERMINAL, done)
+    assert store.one("SELECT state FROM agent_wakeups WHERE id=?", (wake,))["state"] == "pending"
+    assert running not in due_jobs(store, eid)

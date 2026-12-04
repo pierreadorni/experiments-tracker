@@ -8,6 +8,12 @@ so a replay adopts the saved row. Arrivals share the first arrival's due time an
 never merged, so one turn covers them without postponing the deadline or losing
 distinct evidence; a closed window starts the next one.
 
+A successful terminal job is saved like any other event but is not due until its
+batch, every job its research action submitted, has ended; the batch then shares the
+window of its last job, so one turn sees all of it. A failed or cancelled job, or a
+successful job whose automatic result registration failed, is due at its own window
+(``wakeup_obligations.releases`` derives this from saved job state).
+
 ``due`` reads the coalesced evidence and ``consume`` binds exactly those rows to one
 already saved pending ``phase='research'`` action in the same transaction, so
 evidence is never consumed before the action that will use it exists. Both join the
@@ -28,7 +34,7 @@ MAX_DUE_WAKEUPS = 32
 MAX_SOURCE_ID = 200
 OWNER_REQUEST_ANSWERED = "owner_request_answered"
 ORCHESTRATOR_APPROVAL = "orchestrator_approval"
-JOB_TERMINAL = "job_terminal"
+JOB_TERMINAL = wakeup_obligations.JOB_TERMINAL
 RESEARCH_TIMER = "research_timer"
 # A run event the Autopilot lead must see: a member approval request or terminal
 # turn, an owner message, a policy revision, a calendar boundary, a weekly report,
@@ -334,7 +340,8 @@ def due(store, eid, *, now=None):
     """Return this live experiment's coalesced event evidence that is due now.
 
     The read is bounded, keeps one entry per distinct source event and is empty without
-    a closed window, so a healthy job or an unanswered question costs nothing.
+    a closed window, so a healthy job, a successful job of an unfinished batch or an
+    unanswered question costs nothing.
     """
     now = clock.now() if now is None else now
     try:
@@ -347,12 +354,20 @@ def due(store, eid, *, now=None):
         or (experiment["contract"] or {}).get("execution_contract") != 4
     ):
         return []
-    rows = store.rows(
-        "SELECT * FROM agent_wakeups WHERE experiment_id=? AND state='pending' AND due_at<=? "
-        "ORDER BY due_at,created_at,id LIMIT ?",
-        (eid, now, MAX_DUE_WAKEUPS),
+    # One process owns the store; its lock keeps these reads on one saved state.
+    with store.lock:
+        db = store.db
+        rows = db.execute(
+            "SELECT * FROM agent_wakeups WHERE experiment_id=? AND state='pending' AND due_at<=? "
+            "ORDER BY due_at,created_at,id",
+            (eid, now),
+        ).fetchall()
+        released = wakeup_obligations.releases(db, eid, rows)
+    rows = sorted(
+        (row for row in rows if released[row["id"]] is not None and released[row["id"]] <= now),
+        key=lambda row: (released[row["id"]], row["created_at"], row["id"]),
     )
-    return [item for item in map(_evidence, rows) if item is not None]
+    return [item for item in map(_evidence, rows[:MAX_DUE_WAKEUPS]) if item is not None]
 
 
 def consume(store, eid, wakeup_ids, action_id, *, db=None, now=None):
@@ -400,8 +415,9 @@ def consume(store, eid, wakeup_ids, action_id, *, db=None, now=None):
             # wakeup. A later orchestrator revision must not strand that wakeup or
             # replay the old approval as authority; the follow-up is informational.
         if saved["state"] == "pending":
-            if saved["due_at"] > now:
-                raise Conflict("a wakeup before its coalescing window cannot be bound")
+            release = wakeup_obligations.releases(db, eid, [row])[wakeup]
+            if saved["due_at"] > now or release is None or release > now:
+                raise Conflict("a wakeup before its coalescing window or batch end cannot be bound")
             db.execute(
                 "UPDATE agent_wakeups SET state='queued',action_id=? WHERE id=? AND state='pending'",
                 (action_id, wakeup),

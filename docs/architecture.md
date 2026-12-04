@@ -24,13 +24,13 @@ tools, each validated when called:
 | `cluster_info` | Partitions, limits and owner caps |
 | `submit_job` | Commit the worktree, export that commit, validate resources, record the intent, submit |
 | `job_status`, `job_logs`, `cancel_job` | Bounded reads; exact cancellation |
-| `register_result`, `register_figure` | Validated metrics JSON; a small published image |
+| `register_result`, `register_figure` | Validated metrics JSON (a declared `result_file` is registered automatically); a small published image |
 | `update_report`, `save_checkpoint` | New working report version; versioned notebook |
 | `ask_owner` | A question, or an objective approval |
 | `request_integration` | Queue the branch for merging |
 
 A turn ends with `continue`, `wait` (needs an active job, a pending answer or a
-timer), `needs_owner` (needs an open `ask_owner`) or `done` (needs a published
+timer; a timer is ignored while a job is active), `needs_owner` (needs an open `ask_owner`) or `done` (needs a published
 report and an integrate decision). An experiment must have its objective approved,
 by the owner or by Autopilot within its envelope, before `submit_job` succeeds.
 Jobs run from an exported commit with per-attempt output directories outside the
@@ -40,9 +40,12 @@ queued in one turn, and it reads their outputs by path through
 `EXPERIMENT_DEPENDENCIES`. Contract-4 jobs may request GPUs within the optional
 owner resource limits; no GPU-hour budget is applied.
 
-Agents wake only on events: a job's terminal state, an answer, an owner message,
-an integration result or their own timer, debounced by 60 seconds. Healthy jobs
-cost no inference. The backend commits, waits, polls and publishes; the agent
+Agents wake only on events: a failed or cancelled job, a finished batch, an
+answer, an owner message, an integration result or their own timer, debounced by
+60 seconds. A batch is every job one turn submitted; its successful jobs wait,
+saved, until its last job ends, then share one turn. A successful job's declared
+`result_file` is registered in the transaction that saves it complete; a file that
+fails validation wakes the agent like a failure. Healthy jobs cost no inference. The backend commits, waits, polls and publishes; the agent
 researches.
 
 **Integration.** The backend merges an experiment branch into the project base

@@ -55,7 +55,10 @@ _INSTRUCTIONS = (
     ' "summary": "<nonblank>", "next": "<nonblank>",\n'
     ' "integrate": {"value": true | false, "reason": "<nonblank>"}}\n'
     "integrate is optional, and required only when status is done.\n"
-    "continue starts the next turn; wait needs an active job, pending answer, or next exactly timer:<seconds> (60..86400); timer is only valid with wait.\n"
+    "continue starts the next turn; wait needs an active job, pending answer, or next exactly timer:<seconds> (60..86400); timer is only valid with wait, and is ignored while a job is active.\n"
+    "Jobs that succeed with a declared result_file are registered automatically. You are woken when a job fails\n"
+    "and when every job submitted in one turn has ended, so submit whole batches and depends_on chains\n"
+    "(train then evaluate) in one turn and wait without a timer while jobs run.\n"
     "Use ask_owner for questions and objective approvals. Autopilot member requests go to the project orchestrator.\n"
     "Use needs_owner when you asked for input; done needs a published report.\n"
 )

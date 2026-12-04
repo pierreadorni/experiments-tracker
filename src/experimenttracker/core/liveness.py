@@ -3,8 +3,9 @@
 Each family is checked against the exact saved source its writer recorded, never
 against an age, a hold column or a guessed event: an exact agent turn, the owner
 notice the writer already emits, the saved job or transfer row, the saved wakeup
-identity and due time, the advancement lifetime's concrete dependency, or a
-process-local record of real backend handler returns. Advancement alone reads the
+identity and due time (a successful job's wakeup waits for its batch, whose active
+jobs carry their own obligations), the advancement lifetime's concrete dependency,
+or a process-local record of real backend handler returns. Advancement alone reads the
 saved experiment revision, because its dependency is the experiment's own progress.
 
 Causes are short and machine-readable: ``source_missing``, ``source_not_live``,
@@ -17,7 +18,7 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from . import obligation_sources, obligations
+from . import obligation_sources, obligations, wakeup_obligations
 
 _TERMINAL_JOB_STATES = frozenset({"complete", "failed", "cancelled"})
 _AGENT_TURN_STATES = frozenset({"dispatching", "running", "uncertain"})
@@ -106,6 +107,7 @@ class _Watch:
         self.experiments = _experiments(db, rows)
         self.noticed = _notices(db, rows)
         self.open_counts = Counter(row["experiment_id"] for row in rows)
+        self.releases = _releases(db, self.saved["timer"].values())
 
     def cause(self, row):
         """The exact cause this open obligation cannot progress, or ``None`` if it can."""
@@ -163,7 +165,10 @@ class _Watch:
             return "source_not_live"
         if row["due_at"] is None or wakeup["due_at"] != row["due_at"]:
             return "identity_mismatch"
-        return "overdue" if self.now - row["due_at"] > self.interval else None
+        release = self.releases[wakeup["id"]]
+        if release is None:
+            return None
+        return "overdue" if self.now - release > self.interval else None
 
     def _advancement(self, row):
         # The dependency carries its own verdict: a defective source is reported
@@ -206,6 +211,17 @@ def _saved_sources(db, rows):
         "transfer": _by_id(db, "execution_transfers", "id", rows, "transfer"),
         "timer": _by_id(db, "agent_wakeups", "id", rows, "timer"),
     }
+
+
+def _releases(db, wakeups):
+    """When each saved wakeup may start a turn, read per experiment from saved job state."""
+    by_experiment = {}
+    for wakeup in wakeups:
+        by_experiment.setdefault(wakeup["experiment_id"], []).append(wakeup)
+    released = {}
+    for experiment_id, rows in by_experiment.items():
+        released.update(wakeup_obligations.releases(db, experiment_id, rows))
+    return released
 
 
 def _by_id(db, table, key, rows, kind):

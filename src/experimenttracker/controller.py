@@ -107,7 +107,7 @@ UPDATE_REPORT_DESCRIPTION = (
 RESEARCH_TOOLS = [
     tool_from_model(
         "submit_job",
-        "Submit one locally scoped research job after exact owner approval. Optionally declare result_file as the bounded relative path register_result must use for this job. To chain stages (for example train then evaluate), submit each stage in the same turn and list the earlier receipts' intent_ids in depends_on: Slurm starts the job only after they succeed and cancels it if one fails, so you need no wake between stages. Repeating a request_id adopts the saved outcome and never resubmits an uncertain job.",
+        "Submit one locally scoped research job after exact owner approval. Optionally declare result_file as the bounded relative path of this job's result; when the job succeeds, the backend registers that file automatically. Queue whole chains in one turn: submit each stage (for example train then evaluate) and list the earlier receipts' intent_ids in depends_on. Slurm starts a job only after its dependencies succeed and cancels it if one fails. All jobs of one turn form a batch: you are woken when a job fails and once the whole batch has ended, so you need no wake between stages. Repeating a request_id adopts the saved outcome and never resubmits an uncertain job.",
         SubmitJobRequest,
     ),
     tool_from_model(
@@ -149,7 +149,7 @@ RESEARCH_TOOLS = [
     ),
     tool_from_model(
         "register_result",
-        'Register one validated result file from this experiment\'s exact successful job as a stable artifact receipt. Write the file as JSON before calling: {"schema_version":1,"protocol":"Generated 64-point held-out regression comparison","sample_count":64,"metrics":[{"name":"mse","variant":"linear","value":0.0123,"unit":"squared target units"}]}. Replace the example protocol with a nonempty description of the measurement protocol actually used. Give each metric a nonempty name and variant, finite numeric value and unit (use an empty string for dimensionless values). sample_count is optional; if provided, use a positive integer. Keep values numeric, not strings. The backend validates this file and its exact successful job; do not alter producer files or rely on metadata being inferred. Repeating a request_id with the same intent and path adopts the saved receipt.',
+        'Register one validated result file from this experiment\'s exact successful job as a stable artifact receipt. Write the file as JSON before calling: {"schema_version":1,"protocol":"Generated 64-point held-out regression comparison","sample_count":64,"metrics":[{"name":"mse","variant":"linear","value":0.0123,"unit":"squared target units"}]}. Replace the example protocol with a nonempty description of the measurement protocol actually used. Give each metric a nonempty name and variant, finite numeric value and unit (use an empty string for dimensionless values). sample_count is optional; if provided, use a positive integer. Keep values numeric, not strings. The backend validates this file and its exact successful job; do not alter producer files or rely on metadata being inferred. Repeating a request_id with the same intent and path adopts the saved receipt; a job whose declared result_file was registered automatically returns that receipt.',
         RegisterResult,
     ),
     tool_from_model(

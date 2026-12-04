@@ -1,7 +1,8 @@
 """Read-only scheduler observation for saved contract 4 research jobs.
 
 This helper records exact scheduler outcomes and optional local previews. It
-neither submits jobs nor advances the experiment graph.
+neither submits jobs nor advances the experiment graph. A successful job's declared
+result is registered in the same transaction that saves it as complete.
 """
 
 import asyncio
@@ -15,7 +16,7 @@ from ..remote import TransferPending
 from ..store import encode
 from ..tfevents import read_previews
 from ..tfevents import selection as tensorboard_selection
-from . import wakeups
+from . import result_tool, wakeups
 from .remote_route import validate_remote_route
 
 log = logging.getLogger(__name__)
@@ -132,8 +133,16 @@ def _dependency_error(store, job, observed):
 
 
 def _settle_terminal(workflow, job, *, state, scheduler_state, exit_code, ended_at, error):
-    """Persist scheduler-terminal evidence and its exact wake as one transaction."""
+    """Persist scheduler-terminal evidence, its automatic result and its exact wake at once.
+
+    The declared result file is read and copied before the transaction; its receipt,
+    or the registration failure saved as the job's error, commits with the terminal
+    state and the wakeup, so a saved complete job never lacks either outcome.
+    """
     store = workflow.store
+    automatic = None
+    if state == "complete":
+        automatic = result_tool.prepare_automatic(workflow, job)
     with store.tx() as db:
         before = job_obligations.locked_job(
             db, job, "state", "scheduler_state", "exit_code", "ended_at", "execution_manifest"
@@ -155,6 +164,7 @@ def _settle_terminal(workflow, job, *, state, scheduler_state, exit_code, ended_
             (state, scheduler_state, exit_code, clock.now(), ended_at, error, job["intent_id"]),
         )
         job_obligations.sync_backend(db, job["intent_id"], before=before)
+        result_tool.save_automatic(store, db, before, automatic)
         wakeups.record(store, job["experiment_id"], wakeups.JOB_TERMINAL, job["intent_id"], db=db)
         store.emit(
             db,

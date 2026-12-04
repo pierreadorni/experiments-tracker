@@ -108,6 +108,13 @@ def test_timer_syntax_rejects_noncanonical_or_out_of_bounds_seconds(value):
         timer_delay(value)
 
 
+def test_a_timer_beside_an_active_job_is_a_valid_wait():
+    # Settlement ignores that timer; the turn end itself stays valid.
+    validate_turn_end(turn("wait"), TurnEvidence(active_jobs=1, validated_timer=True))
+    validate_turn_end(turn("wait"), TurnEvidence(validated_timer=True))
+    validate_turn_end(turn("wait"), TurnEvidence(active_jobs=1))
+
+
 def test_non_timer_next_is_not_a_timer():
     assert timer_delay("continue comparison") is None
 

@@ -38,8 +38,9 @@ def submit_limit_guidance(detail):
     """The agent-facing refusal for a full submit limit: nothing was sent, retry later."""
     return (
         "The cluster's submit-job limit is full, so nothing was submitted: "
-        f"{str(detail).strip()[:300]} Wait by ending your turn with next timer:<seconds> "
-        "(for example timer:600), then call submit_job again with a new request_id."
+        f"{str(detail).strip()[:300]} End your turn with wait: an active job of this experiment "
+        "wakes you when it ends; without one, use next timer:<seconds> (for example timer:600). "
+        "Then call submit_job again with a new request_id."
     )
 
 

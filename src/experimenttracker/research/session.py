@@ -28,7 +28,7 @@ from uuid import uuid4
 from .. import autopilot_policy, clock
 from ..core import action_obligations, job_obligations, request_obligations
 from ..maintenance import blocked
-from . import wakeups
+from . import result_tool, wakeups
 from .prompt import DEFERRED_CHECKPOINT, turn_prompt
 
 _TERMINAL_PHASES = frozenset({"complete", "failed", "cancelled"})
@@ -237,6 +237,18 @@ def _continue_turn(store, db, experiment, predecessor):
     )
 
 
+def _automatic_result(db, eid, intent_id, job):
+    """How a successful job's declared result was registered, for its event line."""
+    if job["state"] != "complete":
+        return ""
+    if job["error"]:
+        return f"; {job['error']}"
+    receipt = result_tool.automatic_receipt(db, eid, intent_id)
+    if receipt is None:
+        return ""
+    return f"; result {receipt['source']} registered automatically as request_id {receipt['request_id']}"
+
+
 def _job_events(db, experiment, predecessor, due):
     thread = predecessor["thread_id"]
     if not predecessor["turn_id"] or not thread or thread != experiment["thread_id"]:
@@ -265,7 +277,8 @@ def _job_events(db, experiment, predecessor, due):
         if job is None:
             continue
         if job["job_id"] is not None:
-            events.append(f"Job {item['source_id']}: {job['state']} (exit {job['exit_code'] or 'unknown'})")
+            line = f"Job {item['source_id']}: {job['state']} (exit {job['exit_code'] or 'unknown'})"
+            events.append(line + _automatic_result(db, experiment["id"], item["source_id"], job))
         elif job_obligations.not_submitted(job):
             events.append(f"Job {item['source_id']}: confirmed not submitted after accounting lag")
         else:

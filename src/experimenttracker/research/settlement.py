@@ -113,13 +113,17 @@ def _request_evidence(db, experiment, action_id):
     )
 
 
-def _evidence(db, experiment, action_id, *, timer=False):
-    """Observe the saved conditions C7 requires, including an explicitly parsed timer."""
-    eid = experiment["id"]
-    active = db.execute(
+def _active_job(db, eid):
+    return db.execute(
         "SELECT 1 FROM jobs WHERE experiment_id=? AND state IN (?,?,?) LIMIT 1",
         (eid, *_ACTIVE_JOB_STATES),
     ).fetchone()
+
+
+def _evidence(db, experiment, action_id, *, timer=False):
+    """Observe the saved conditions C7 requires, including an explicitly parsed timer."""
+    eid = experiment["id"]
+    active = _active_job(db, eid)
     question = _request_evidence(db, experiment, action_id)
     report = db.execute(
         "SELECT 1 FROM report_versions WHERE experiment_id=? AND state='ready' LIMIT 1", (eid,)
@@ -270,7 +274,16 @@ def _settle(store, expected, *, turn_id, state, result, error, turn=None):
         action_obligations.transition(db, expected["id"], changes, before=current, expected=expected)
         if turn is not None and turn.status == "wait":
             delay = timer_delay(turn.next)
-            if delay is not None and not _terminal(experiment):
+            if delay is not None and not _terminal(experiment) and _active_job(db, experiment["id"]):
+                # An active job's terminal wake already resumes this turn; a timer would
+                # only spend a turn early. Keep the accepted result and say it was ignored.
+                store.emit(
+                    db,
+                    expected["experiment_id"],
+                    "research_timer_ignored",
+                    {"action_id": expected["id"], "delay": delay, "reason": "active_job"},
+                )
+            elif delay is not None and not _terminal(experiment):
                 wakeups.record(
                     store,
                     expected["experiment_id"],

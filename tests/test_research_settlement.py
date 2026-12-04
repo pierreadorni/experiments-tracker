@@ -157,6 +157,23 @@ async def test_valid_turn_ends_need_real_saved_evidence(runtime, tmp_path, monke
 
 
 @pytest.mark.asyncio
+async def test_a_timer_beside_an_active_job_is_ignored_and_the_turn_accepted(runtime, tmp_path, monkeypatch):
+    store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
+    add_job(store, eid)
+
+    settled = await complete(workflow, action, turn("wait", next="timer:600"))
+
+    assert settled["state"] == "completed"
+    assert json.loads(settled["result"])["next"] == "timer:600"
+    # The job's terminal wake resumes the experiment; no timer wakeup is saved.
+    assert store.rows("SELECT * FROM agent_wakeups WHERE experiment_id=?", (eid,)) == []
+    ignored = events(store, eid, ("research_timer_ignored",))
+    assert [json.loads(row["payload"]) for row in ignored] == [
+        {"action_id": action["id"], "delay": 600, "reason": "active_job"}
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["opt_in", "opt_out", "dont_merge", "already_queued"])
 async def test_done_routes_integration_through_the_existing_queue(runtime, tmp_path, monkeypatch, case):
     store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
