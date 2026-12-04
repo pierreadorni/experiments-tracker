@@ -611,3 +611,69 @@ async def test_optional_preview_failure_does_not_delay_terminal_observation(runt
     assert saved["state"] == "complete"
     assert saved["observation_error"] is None
     assert len(store.rows("SELECT * FROM agent_wakeups WHERE experiment_id=?", (exp["id"],))) == 1
+
+
+@pytest.mark.asyncio
+async def test_healthy_local_c4_observation_publishes_progress_without_wake(runtime, tmp_path, monkeypatch):
+    store, _, _, workflow = runtime
+    exp, job = saved_job(store)
+    root = tmp_path / "attempt"
+    root.mkdir()
+    log = root / f"et-{job['intent_id']}-42.out"
+    log.write_text(
+        'ET_PROGRESS {"completed": 2, "total": 10, "timestamp": 100}\n'
+        'ET_PROGRESS {"completed": 5, "total": 10, "timestamp": 200, "eta_seconds": 60}\n'
+        'ET_PROGRESS {"completed": 9, "total": 10, "timestamp": 300'  # unfinished line
+    )
+    with store.tx() as db:
+        db.execute("UPDATE jobs SET execution_root=? WHERE intent_id=?", (str(root), job["intent_id"]))
+    monkeypatch.setattr("experimenttracker.clock.now", lambda: 1000)
+    workflow.scheduler_for = lambda *_: FakeScheduler(SimpleNamespace(state="RUNNING", started_at=50))
+
+    await workflow.observe_jobs()
+    await workflow.observe_jobs()
+
+    projected = store.projection(exp["id"])["jobs"][0]
+    assert projected["progress"] == {"completed": 5, "total": 10, "reported_at": 200, "eta_seconds": 60}
+    assert len(store.rows("SELECT * FROM events WHERE kind='job_progress'")) == 1
+    assert store.rows("SELECT * FROM agent_wakeups WHERE experiment_id=?", (exp["id"],)) == []
+
+    with log.open("a") as stream:
+        stream.write(', "eta_seconds": 5}\n')
+    await workflow.observe_jobs()
+    assert store.projection(exp["id"])["jobs"][0]["progress"]["completed"] == 9
+    assert len(store.rows("SELECT * FROM events WHERE kind='job_progress'")) == 2
+
+
+@pytest.mark.asyncio
+async def test_remote_running_progress_persists_and_read_failure_is_ignored(runtime):
+    store, _, _, workflow = runtime
+    exp, job = await remote_job(store, workflow)
+    scheduler = FakeRemoteScheduler(SimpleNamespace(state="RUNNING", exit_code=None, ended_at=None))
+    scheduler.workflow = workflow
+    samples = [
+        RuntimeError("ssh failed"),
+        {"completed": 3, "total": 4, "reported_at": 7, "eta_seconds": None},
+    ]
+
+    async def fetch_progress(saved, *, now):
+        sample = samples.pop(0)
+        if isinstance(sample, Exception):
+            raise sample
+        return sample
+
+    scheduler.fetch_progress = fetch_progress
+    workflow.scheduler_for = lambda *_: scheduler
+
+    await job_observe.observe_remote(workflow, exp, job)
+    assert store.one("SELECT progress FROM jobs WHERE intent_id=?", (job["intent_id"],))["progress"] is None
+    assert json.loads(
+        store.one("SELECT tensorboard FROM jobs WHERE intent_id=?", (job["intent_id"],))["tensorboard"]
+    )
+
+    job = store.one("SELECT * FROM jobs WHERE intent_id=?", (job["intent_id"],))
+    await job_observe.observe_remote(workflow, exp, job)
+    saved = store.one("SELECT progress,state FROM jobs WHERE intent_id=?", (job["intent_id"],))
+    assert saved["state"] == "submitted"
+    assert json.loads(saved["progress"])["completed"] == 3
+    assert store.rows("SELECT * FROM agent_wakeups") == []

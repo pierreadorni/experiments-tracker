@@ -1228,6 +1228,10 @@ progress::-moz-progress-bar {
   color: var(--muted);
   margin-bottom: 8px;
 }
+.research-job-progress {
+  flex-basis: 100%;
+  margin: 0;
+}
 .stage-progress.stale progress {
   opacity: 0.5;
 }

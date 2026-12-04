@@ -86,7 +86,7 @@ TOOLS = [
 RESEARCH_TOOLS = [
     tool_from_model(
         "submit_job",
-        "Submit one locally scoped research job after exact owner approval. Optionally declare result_file as the bounded relative path register_result must use for this job. Repeating a request_id adopts the saved outcome and never resubmits an uncertain job.",
+        'Submit one locally scoped research job after exact owner approval. Optionally declare result_file as the bounded relative path register_result must use for this job. Repeating a request_id adopts the saved outcome and never resubmits an uncertain job. For measurable work (epochs, steps, items), make the job print one stdout line periodically, flushed: ET_PROGRESS {"completed": <n>, "total": <n>, "timestamp": <unix seconds or ISO 8601 with timezone>, "eta_seconds": <optional seconds>}; the owner sees it as a progress bar and ETA.',
         SubmitJobRequest,
     ),
     tool_from_model(

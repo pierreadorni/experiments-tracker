@@ -1,5 +1,6 @@
 import { Clock3 } from 'lucide-react';
-import type { Experiment } from './types';
+import type { Experiment, Job } from './types';
+import { duration, jobProgress } from './progress';
 import { TensorBoard } from './TensorBoard';
 
 const date = (seconds: number) =>
@@ -9,6 +10,30 @@ const date = (seconds: number) =>
     hour: '2-digit',
     minute: '2-digit',
   });
+
+function JobProgress({ exp, job }: { exp: Experiment; job: Job }) {
+  const execution = exp.contract.execution as
+    | { context?: string; poll_seconds?: number }
+    | undefined;
+  const pollSeconds = execution?.context === 'jean-zay' ? execution.poll_seconds || 600 : 0;
+  const progress = jobProgress(job, undefined, pollSeconds);
+  if (!progress) return null;
+  return (
+    <div className={`stage-progress research-job-progress ${progress.stale ? 'stale' : ''}`}>
+      <div className="stage-progress-label">
+        <span>{Math.floor(progress.percent)}% of reported work</span>
+        <span>{progress.eta}</span>
+      </div>
+      <progress aria-label={`${job.stage_id} reported work`} value={progress.percent} max={100} />
+      {progress.stale && job.progress && (
+        <p className="muted small">
+          Last reported {duration(Date.now() / 1000 - job.progress.reported_at)} ago. ETA uses that
+          report; slower progress may take longer.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function ResearchProgress({ exp }: { exp: Experiment }) {
   const turns = exp.research_turns || [];
@@ -82,6 +107,7 @@ export function ResearchProgress({ exp }: { exp: Experiment }) {
               </span>
               {job.job_id && <span>Job {job.job_id}</span>}
               {job.error && <p>{job.error}</p>}
+              <JobProgress exp={exp} job={job} />
               <TensorBoard job={job} />
             </article>
           ))
