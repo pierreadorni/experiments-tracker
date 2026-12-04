@@ -375,14 +375,7 @@ def export(repo, sha, target, *, max_archive_bytes=None, max_source_bytes=None):
     return destination
 
 
-def pin(repo, sha, ref):
-    """Keep ``sha`` reachable under a ``refs/et/`` ref and return that ref.
-
-    Repeating a pin for the same commit is a no-op; an existing ref for another commit
-    is a conflict, never a silent overwrite.
-    """
-    root = _root(repo)
-    commit_sha = _commit(root, sha)
+def _pin_ref(ref):
     if not isinstance(ref, str) or not ref.startswith(PIN_PREFIX):
         raise WorkspaceUnavailable("Pinned commits must use a refs/et/ ref")
     parts = ref.split("/")
@@ -394,6 +387,32 @@ def pin(repo, sha, ref):
         or "@{" in ref
     ):
         raise WorkspaceUnavailable("The pin ref is not a safe refs/et/ name")
+    return ref
+
+
+def pinned(repo, ref):
+    """Return the commit a ``refs/et/`` pin names, or ``None`` when it is absent."""
+    return _ref_commit(_root(repo), _pin_ref(ref))
+
+
+def unpin(repo, ref, sha):
+    """Delete a ``refs/et/`` pin only while it still names exactly ``sha``."""
+    root = _root(repo)
+    _pin_ref(ref)
+    if _ref_commit(root, ref) != sha:
+        raise WorkspaceUnavailable("The pin ref changed before it could be cleared")
+    git(root, "update-ref", "-m", "clear unsaved job pin", "-d", ref, sha)
+
+
+def pin(repo, sha, ref):
+    """Keep ``sha`` reachable under a ``refs/et/`` ref and return that ref.
+
+    Repeating a pin for the same commit is a no-op; an existing ref for another commit
+    is a conflict, never a silent overwrite.
+    """
+    root = _root(repo)
+    commit_sha = _commit(root, sha)
+    _pin_ref(ref)
     current = _ref_commit(root, ref)
     if current == commit_sha:
         return ref

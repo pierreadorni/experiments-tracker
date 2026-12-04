@@ -1,10 +1,39 @@
 """Validate immutable C4 Jean Zay execution metadata against its job identity."""
 
+import re
 from pathlib import Path, PurePosixPath
 
 from pydantic import ValidationError
 
 from ..execution_settings import ExecutionSettings
+
+# The only directory variables ExecutionSettings accepts in ``remote_project``.
+_VARIABLE_PROJECT = re.compile(r"\$(?:WORK|SCRATCH|HOME)/(.*)", re.DOTALL)
+
+
+def remote_base_matches(settings, base):
+    """Whether a saved absolute ``remote_base`` is the route this project setting names.
+
+    An absolute setting must be saved unchanged. A ``$WORK/``, ``$SCRATCH/`` or
+    ``$HOME/`` setting is expanded once on the login node when the route is
+    resolved, so its saved base is a non-empty absolute prefix followed by exactly
+    the setting's suffix (trailing slashes aside). Neither form may contain ``..``.
+    """
+    if not isinstance(base, str) or "\0" in base or "\n" in base:
+        return False
+    path = PurePosixPath(base)
+    if not path.is_absolute() or ".." in path.parts:
+        return False
+    expected = settings.remote_project
+    match = _VARIABLE_PROJECT.fullmatch(expected)
+    if match is None:
+        return PurePosixPath(expected).is_absolute() and base == expected
+    suffix = "/" + match[1].rstrip("/")
+    normalized = base.rstrip("/")
+    if suffix == "/" or not normalized.endswith(suffix):
+        return False
+    prefix = normalized[: -len(suffix)]
+    return prefix.startswith("/") and prefix.rstrip("/") != ""
 
 
 def validate_remote_route(experiment, intent_id, execution, local_run):
@@ -41,9 +70,7 @@ def validate_remote_route(experiment, intent_id, execution, local_run):
         or settings.context != expected
         or layout.get("host") != settings.ssh_host
         or not isinstance(base, str)
-        or not Path(base).is_absolute()
-        or base != settings.remote_project
-        or ".." in PurePosixPath(base).parts
+        or not remote_base_matches(settings, base)
         or not isinstance(run, str)
         or run != expected_prefix + "/run"
         or not isinstance(project, str)

@@ -325,6 +325,24 @@ class Workspaces:
         gitworkspace.verify(row["repo"], identity, lock=_branch_lock(eid))
         return gitworkspace.pin(row["repo"], commit, f"refs/et/jobs/{intent_id}")
 
+    def job_pin(self, eid, intent_id):
+        """The commit pinned for one job intent, or ``None``."""
+        from .engine import gitworkspace
+
+        row = self.branch(eid)
+        if not row:
+            return None
+        return gitworkspace.pinned(row["repo"], f"refs/et/jobs/{intent_id}")
+
+    def unpin_job_commit(self, eid, intent_id, commit):
+        """Clear one job pin that still names ``commit``; callers prove nothing used it."""
+        from .engine import gitworkspace
+
+        row = self.branch(eid)
+        if not row:
+            raise WorkspaceUnavailable("The saved experiment branch identity is missing")
+        gitworkspace.unpin(row["repo"], f"refs/et/jobs/{intent_id}", commit)
+
     def isolated(self, eid):
         """True when this experiment edits its own checkout instead of the project folder."""
         return bool(self.row(eid) or self.branch(eid))
