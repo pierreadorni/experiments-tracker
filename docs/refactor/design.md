@@ -273,8 +273,10 @@ The CLI command `experimenttracker workspaces adopt-legacy [--apply]`:
 worktree. It is resumed while under a context threshold. Otherwise it rotates: a new
 thread is seeded from the checkpoint.
 
-**Turn input** (target under 8 KB):
-- brief and owner constraints;
+**Turn input** (typically under about 8 KB; hard bound 32 KB):
+- the whole brief and the project instructions current at queue time, each up to
+  8 KB and otherwise cut with a pointer to `read_brief`, so a follow-up turn or a
+  rotated thread never works from a cut or stale copy;
 - latest checkpoint (Markdown, at most about 4 KB, written by the agent);
 - events since the last turn: job terminal states with a short log tail, owner
   messages and answers, integration results;
@@ -288,6 +290,7 @@ Cluster, resource and project-knowledge data move behind tools.
 | Tool | Purpose |
 |---|---|
 | `cluster_info()` | Partitions, GPUs, limits, owner caps (cached). |
+| `read_brief()` | The full brief and current project instructions. |
 | `submit_job(request_id, name, command, resources, inputs?, depends_on?, tensorboard?, result_file?)` | Backend commits the worktree, exports it, validates resources (`sbatch --test-only`, cached), records the intent, then submits. Returns the intent and commit. Refused until the plan is approved. |
 | `job_status(intent_ids?)`, `job_logs(intent_id, tail?)` | Bounded reads. |
 | `cancel_job(request_id, intent_id, reason)` | Existing semantics. |

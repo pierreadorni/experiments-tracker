@@ -2,7 +2,7 @@
 
 Each write carries an idempotent ``request_id``: a repeat with the same arguments
 replays the saved receipt. The lead also gets the shared contract 4 tools
-``save_checkpoint``, ``update_report``, ``ask_owner`` and ``cluster_info``; it is
+``save_checkpoint``, ``update_report``, ``ask_owner``, ``cluster_info`` and ``read_brief``; it is
 never served compute tools.
 """
 

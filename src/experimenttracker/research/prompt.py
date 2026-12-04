@@ -6,6 +6,11 @@ knowledge stay behind the turn tools, so nothing here reads state or dispatches 
 A section that does not fit is cut at a character boundary and marked, and dropped
 events, decisions or obligations are named, so a bounded prompt never passes off a
 partial view as the whole history.
+
+Every turn carries the whole brief and the project instructions current when it was
+queued, so an owner's mid-experiment edit reaches the next turn and a rotated thread
+needs nothing it has not been sent. Text beyond their hard bounds is cut with a
+pointer to ``read_brief``, which returns both in full.
 """
 
 import json
@@ -17,12 +22,15 @@ from pydantic import Field, field_validator, model_validator
 
 from ..config import StrictModel
 
-# Design C7 targets one turn under 8 KB; keep every prompt strictly below that.
-MAX_PROMPT_BYTES = 8000
+# Design C7 targets a typical turn under about 8 KB. The brief and the project
+# instructions take up to their own caps first, so this hard bound holds every section
+# at its cap at once, checkpoint included; every prompt stays strictly below it.
+MAX_PROMPT_BYTES = 32000
 MAX_CHECKPOINT_BYTES = 4000
-# The remaining per-section caps keep room for the checkpoint and the instructions.
-MAX_BRIEF_BYTES = 1600
-MAX_CONSTRAINTS_BYTES = 800
+# A brief is at most 4000 characters and project instructions at most 8000, so these
+# carry any brief written mostly in Latin script and ASCII instructions whole.
+MAX_BRIEF_BYTES = 8000
+MAX_CONSTRAINTS_BYTES = 8000
 MAX_EVENTS_BYTES = 1600
 MAX_OBLIGATIONS_BYTES = 800
 
@@ -42,8 +50,9 @@ LEAD_ROLE = (
 DEFERRED_CHECKPOINT = "[saved notebook text is not copied into a follow-up turn]"
 
 _TRUNCATED = " [truncated]"
+# The brief and the instructions are never cut without saying where the rest is.
+_TRUNCATED_OWNER_TEXT = " [truncated] Call read_brief for the full text."
 _OLDER_EVENTS = "[older events omitted]"
-_MORE_CONSTRAINTS = "[more owner constraints omitted]"
 _MORE_OBLIGATIONS = "[more obligations omitted]"
 
 _INSTRUCTIONS = (
@@ -193,15 +202,21 @@ def _one_line(text):
     return " ".join(_printable(text).split())
 
 
-def _fit(text, limit):
+def _fit(text, limit, marker=_TRUNCATED):
     """Cut text to at most limit UTF-8 bytes on a character boundary, marked."""
     encoded = text.encode()
     if len(encoded) <= limit:
         return text
-    keep = limit - len(_TRUNCATED.encode())
+    keep = limit - len(marker.encode())
     if keep <= 0:
         return ""
-    return encoded[:keep].decode("utf-8", "ignore") + _TRUNCATED
+    return encoded[:keep].decode("utf-8", "ignore") + marker
+
+
+def _owner_text(items, limit):
+    """The owner's instructions whole and with their line structure, or cut and marked."""
+    text = "\n\n".join(item for item in (_printable(value).strip() for value in items) if item)
+    return _fit(text, limit, _TRUNCATED_OWNER_TEXT) if text else "none recorded"
 
 
 def with_checkpoint(prompt: str, markdown: str | None) -> str:
@@ -289,9 +304,11 @@ def turn_prompt(
 ) -> str:
     """Build one deterministic, bounded turn prompt from the saved turn inputs.
 
-    Sections keep their fixed order and headers whatever the input. Recent events are
-    kept newest-first before the rest are dropped, the checkpoint takes up to about
-    4 KB of the space left over, and cuts are marked instead of silently shortening.
+    Sections keep their fixed order and headers whatever the input. The brief and the
+    owner constraints keep their lines and are cut only beyond their own caps, with a
+    pointer to ``read_brief``. Recent events are kept newest-first before the rest are
+    dropped, the checkpoint takes up to about 4 KB of the space left over, and cuts are
+    marked instead of silently shortening.
     A contract 4 action's UUID is rendered inside the same byte budget so the saved
     prompt names the exact action it belongs to.
     """
@@ -321,15 +338,9 @@ def turn_prompt(
         status_budget = min(budget - 512, MAX_PROJECT_STATUS_BYTES) - len(header.encode()) - 1
         status = header + _fit(_printable(_text(project_status, "project status")), status_budget) + "\n"
         budget -= len(status.encode())
-    brief_text = _fit(brief, min(budget, MAX_BRIEF_BYTES))
+    brief_text = _fit(brief, min(budget, MAX_BRIEF_BYTES), _TRUNCATED_OWNER_TEXT)
     budget -= len(brief_text.encode())
-    constraints_text = _bounded_lines(
-        constraints,
-        min(budget, MAX_CONSTRAINTS_BYTES),
-        none_text="none recorded",
-        omitted_marker=_MORE_CONSTRAINTS,
-        recent=False,
-    )
+    constraints_text = _owner_text(constraints, min(budget, MAX_CONSTRAINTS_BYTES))
     budget -= len(constraints_text.encode())
     events_text = _bounded_lines(
         events,

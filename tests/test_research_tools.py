@@ -65,6 +65,7 @@ def test_v4_selects_only_research_tools_and_keeps_contract_three_listing(runtime
         "cluster_info",
         "job_logs",
         "job_status",
+        "read_brief",
         "register_figure",
         "register_result",
         "request_integration",
@@ -112,6 +113,29 @@ def test_cluster_capabilities_bound_long_cached_fields(runtime):
     result = cluster_info(workflow, store.experiment(eid), ClusterInfo(request_id=uuid4()))
     assert len(result["capabilities"]["nodes"]) < 20000
     assert result["capabilities"]["nodes"].endswith("[truncated]")
+
+
+async def test_read_brief_returns_the_whole_brief_and_current_instructions(runtime):
+    store, _, _, workflow = runtime
+    eid = saved_contract4(store)
+    add_action(store, eid)
+    brief = BRIEF + " " + "b" * 9000
+    instructions = "General\n- " + "i" * 12000
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET brief=? WHERE id=?", (brief, eid))
+        db.execute(
+            "INSERT INTO project_preferences(project_id,instructions,revision,updated_at) VALUES(?,?,1,0)",
+            (store.experiment(eid)["contract"]["project"]["id"], instructions),
+        )
+    before = store.rows("SELECT * FROM events ORDER BY seq")
+    request_id = str(uuid4())
+
+    result = await workflow.controller.call(eid, "read_brief", {"request_id": request_id})
+
+    assert result == {"request_id": request_id, "brief": brief, "project_instructions": instructions}
+    assert store.rows("SELECT * FROM events ORDER BY seq") == before
+    with pytest.raises(ValueError, match="active owned session"):
+        await workflow.controller.call(saved_contract4(store), "read_brief", {"request_id": request_id})
 
 
 @pytest.mark.parametrize(
