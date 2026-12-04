@@ -75,6 +75,18 @@ def test_research_write_schemas_are_advertised_exactly():
     assert report["required"] == ["request_id", "document"]
     assert report["properties"]["request_id"]["format"] == "uuid"
     assert "ReportDocument" in report["$defs"]
+    assert report["$defs"]["ReportDocument"]["properties"]["standfirst"]["description"]
+
+
+def test_update_report_description_carries_standalone_authoring_guidance():
+    served = {item["name"]: item["description"] for item in controller.served_tools(research=True)}
+    lead = {item["name"]: item["description"] for item in controller.served_tools(research=True, lead=True)}
+    guidance = served["update_report"]
+    assert lead["update_report"] == guidance == controller.UPDATE_REPORT_DESCRIPTION
+    for phrase in ("has not followed this experiment", "limitations", "evidence_ids", "metric_plot"):
+        assert phrase in guidance
+    # Prose renders as plain text until Markdown rendering lands (T5.8).
+    assert "not Markdown" in guidance
 
 
 async def test_save_checkpoint_returns_only_receipt_metadata(runtime):
