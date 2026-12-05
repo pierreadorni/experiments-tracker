@@ -139,10 +139,12 @@ def route_member_request(store, db, eid, pending):
         pending["respondent"] = "orchestrator"
 
 
-def save_answer(store, db, eid, pending, answer, *, source=None, now=None):
-    """Save an answer and its wakeup in the request's transaction."""
+def save_answer(store, db, eid, pending, answer, *, source=None, now=None, reason=None):
+    """Save an answer, an owner's decline reason and its wakeup in the request's transaction."""
     before = dict(pending)
     pending["answer"] = answer
+    if reason:
+        pending["answer_reason"] = reason
     if source:
         pending["answer_source"] = source
     db.execute("UPDATE experiments SET pending_request=? WHERE id=?", (encode(pending), eid))

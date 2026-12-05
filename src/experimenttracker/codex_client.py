@@ -493,6 +493,37 @@ class CodexAgent:
         with contextlib.suppress(RpcError, TimeoutError):
             await self.server.rpc("turn/interrupt", {"threadId": thread_id, "turnId": turn_id})
 
+    async def steer(self, thread_id, turn_id, text, *, client_id):
+        """Add one owner message to the exact running turn; refused unless it is still active.
+
+        ``client_id`` is saved on the delivered user message, so an uncertain call is
+        reconciled with ``steered`` instead of being sent again.
+        """
+        result = await self.server.rpc(
+            "turn/steer",
+            {
+                "threadId": thread_id,
+                "expectedTurnId": turn_id,
+                "clientUserMessageId": client_id,
+                "input": [{"type": "text", "text": text}],
+            },
+        )
+        if result.get("turnId") != turn_id:
+            raise NeedsAttention("steering reached a different turn than the saved one")
+
+    async def steered(self, thread_id, turn_id, client_id):
+        """Whether the saved turn holds the owner message; ``None`` while the turn still runs."""
+        for turn in await self._read_thread(thread_id):
+            if turn["id"] != turn_id:
+                continue
+            if any(
+                item.get("type") == "userMessage" and item.get("clientId") == client_id
+                for item in turn.get("items", [])
+            ):
+                return True
+            return None if turn["status"] == "inProgress" else False
+        raise NeedsAttention("saved turn not found; steering stays uncertain")
+
     async def reply(self, pending):
         result = request_answer(pending, pending["answer"])
         await self.server.send({"id": pending["rpc_id"], "result": result})

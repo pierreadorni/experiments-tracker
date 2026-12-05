@@ -146,6 +146,9 @@ export type Experiment = {
     mode: 'later' | 'restart';
     state: string;
     replacement_experiment_id: string | null;
+    created_at?: number;
+    applied_at?: number | null;
+    turn_id?: string | null;
   }[];
   project_id?: string;
   conversation?: Discussion[];
@@ -223,6 +226,7 @@ export type Experiment = {
     params: unknown;
     expired: boolean;
     answer?: string;
+    answer_reason?: string;
     respondent?: 'orchestrator';
     answer_source?: { kind: 'orchestrator' };
   } | null;
@@ -269,6 +273,7 @@ export type Status = {
   research_loop_projects?: string[];
   experiment_cancellation?: boolean;
   experiment_title_editing?: boolean;
+  research_steering?: boolean;
   implementation_repair?: boolean;
   branch_integration?: boolean;
   quota_reserve?: { five_hour_percent: number; weekly_percent: number };

@@ -343,6 +343,10 @@ def follow_up_turn(store, eid, *, now=None):
                     )
             elif pending.get("kind") == "approval" and isinstance(objective, str):
                 owner_approval = (pending["id"], objective, answer)
+                if answer == "decline" and pending.get("answer_reason"):
+                    events.append(
+                        f"Owner reason for declining approval {pending['id']}: {pending['answer_reason']}"
+                    )
             else:
                 events.append(_answer_line(pending, answer))
         guidance = None

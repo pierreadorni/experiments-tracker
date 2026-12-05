@@ -10,6 +10,7 @@ import { Protocol } from '../Protocol';
 import { Report } from '../Report';
 import { ResearchProgress } from '../ResearchProgress';
 import { Select } from '../Select';
+import { DeclineWithReason, SteerAgent } from '../Steering';
 import { experimentKey, send } from '../relay';
 import { downloadEvidenceBundle } from '../evidence';
 import { date, experimentTitle, pretty, researchRequestQuestion, terminal } from '../format';
@@ -400,6 +401,14 @@ export function ExperimentDetail(
                       {(pendingRequest.params as { objective: string }).objective}
                     </p>
                   )}
+                  {approvalRequest &&
+                    pendingRequest.answer &&
+                    pendingRequest.answer_source?.kind !== 'orchestrator' && (
+                      <p>
+                        <strong>Your decision:</strong> {pendingRequest.answer}
+                        {pendingRequest.answer_reason && ` — ${pendingRequest.answer_reason}`}
+                      </p>
+                    )}
                   {approvalRequest && !pendingRequest.answer && (
                     <p className="muted">
                       This decision applies only to the exact request and proposed objective shown
@@ -458,6 +467,19 @@ export function ExperimentDetail(
                           {decision[0].toUpperCase() + decision.slice(1)}
                         </button>
                       ))}
+                      <DeclineWithReason
+                        busy={busy}
+                        available={Boolean(status?.research_steering)}
+                        onDecline={(reason) =>
+                          act(async () => {
+                            await send('answer', experimentKey(exp.id), {
+                              pending_request_id: pendingRequest.id,
+                              answer: 'decline',
+                              reason,
+                            });
+                          })
+                        }
+                      />
                     </div>
                   ) : (
                     <>
@@ -476,6 +498,22 @@ export function ExperimentDetail(
               )}
             </section>
           )}
+          {exp.contract?.execution_contract === 4 &&
+            !terminal.includes(exp.phase) &&
+            !exp.deleted_at && (
+              <SteerAgent
+                key={`steer:${exp.id}`}
+                exp={exp}
+                busy={busy}
+                available={Boolean(status?.research_steering)}
+                queued={Boolean(exp.pending_commands?.some((c) => c.kind === 'steer'))}
+                onSend={(text) =>
+                  act(async () => {
+                    await send('steer', experimentKey(exp.id), { text, mode: 'later' });
+                  })
+                }
+              />
+            )}
           <div className="tabbar">
             <div
               className="tabs"

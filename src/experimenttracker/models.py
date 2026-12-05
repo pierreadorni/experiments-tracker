@@ -161,6 +161,14 @@ class AnswerCommand(StrictModel):
     request_id: UUID
     pending_request_id: str = Field(min_length=1, max_length=200)
     answer: str = Field(min_length=1, max_length=4000)
+    # Why the owner declines a research approval; the next turn carries it.
+    reason: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def nonempty_reason(self):
+        if self.reason is not None and not self.reason.strip():
+            raise ValueError("a decline reason must contain text")
+        return self
 
 
 class IntegrateCommand(StrictModel):

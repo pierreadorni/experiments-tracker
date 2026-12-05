@@ -318,8 +318,11 @@ A material objective change needs another approval.
 answer, steering, or the agent's own timer. They are coalesced with a 60-second
 debounce. Healthy jobs cost no inference.
 
-**Steering** becomes an owner message added to the next turn's input; if the session
-is idle, it wakes it. The `later`/`restart` modes go away.
+**Steering** becomes an owner message. While a turn runs on a live connection it is
+added to that turn with `turn/steer` (intent saved first, reconciled by its client
+message ID, never sent twice); otherwise it joins the next turn's input, and an idle
+session is woken for it. The `later`/`restart` modes go away. Declining an approval
+may carry a reason, which the next turn receives with the decision.
 
 **Removed for contract 4:** the `ResearchPlan`/`Implementation`/`Analysis` manifests,
 the separate plan/prepare/interpret phases, the separate title turn (the title comes

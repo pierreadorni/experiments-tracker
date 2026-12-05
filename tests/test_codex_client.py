@@ -199,3 +199,41 @@ async def test_session_rejection_is_retryable_only_before_turn_dispatch(tmp_path
         await agent.session("saved-thread", tmp_path)
     assert calls == ["thread/resume"]
     assert agent.active is None
+
+
+async def test_steer_targets_the_exact_turn_and_reads_back_its_client_identity(tmp_path):
+    agent = CodexAgent(CodexConfig(), tmp_path)
+    calls = []
+    turns = [{"id": "turn-1", "status": "inProgress", "items": []}]
+
+    async def rpc(method, params):
+        calls.append((method, params))
+        if method == "turn/steer":
+            return {"turnId": "turn-1"}
+        return {"thread": {"id": "thread-1", "turns": turns}}
+
+    agent.server.rpc = rpc
+    await agent.steer("thread-1", "turn-1", "Use Jean Zay", client_id="steer-1")
+    assert calls[0] == (
+        "turn/steer",
+        {
+            "threadId": "thread-1",
+            "expectedTurnId": "turn-1",
+            "clientUserMessageId": "steer-1",
+            "input": [{"type": "text", "text": "Use Jean Zay"}],
+        },
+    )
+    assert await agent.steered("thread-1", "turn-1", "steer-1") is None
+    turns[0] = {"id": "turn-1", "status": "completed", "items": []}
+    assert await agent.steered("thread-1", "turn-1", "steer-1") is False
+    turns[0]["items"] = [{"type": "userMessage", "clientId": "steer-1"}]
+    assert await agent.steered("thread-1", "turn-1", "steer-1") is True
+    with pytest.raises(NeedsAttention):
+        await agent.steered("thread-1", "turn-2", "steer-1")
+
+    async def other_turn(method, params):
+        return {"turnId": "turn-2"}
+
+    agent.server.rpc = other_turn
+    with pytest.raises(NeedsAttention):
+        await agent.steer("thread-1", "turn-1", "Use Jean Zay", client_id="steer-2")

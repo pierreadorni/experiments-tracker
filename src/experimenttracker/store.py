@@ -153,7 +153,7 @@ class Store:
         reader.db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False)
         reader.db.row_factory = sqlite3.Row
         version = reader.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-        if version not in (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26):
+        if version not in (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27):
             reader.close()
             raise RuntimeError("start the owner to migrate this database before detailed inspection")
         return reader
@@ -514,7 +514,14 @@ class Store:
                     self.emit(db, hold["id"], "state_changed", {"hold_reason": None, "error": None})
                 db.execute("INSERT INTO schema_version VALUES(26)")
             version = 26
-        if version != 26:
+        if version == 26:
+            with self.tx() as db:
+                # The exact running turn a live steering delivery targeted; saved before the call.
+                db.execute("ALTER TABLE steering ADD COLUMN thread_id TEXT")
+                db.execute("ALTER TABLE steering ADD COLUMN turn_id TEXT")
+                db.execute("INSERT INTO schema_version VALUES(27)")
+            version = 27
+        if version != 27:
             raise RuntimeError("unsupported database schema version")
 
     def continue_action(self, action, *, request_id=None, feedback=None, _db=None):
@@ -604,7 +611,7 @@ class Store:
         else:
             result["autopilot_stage_holds"], result["autopilot"] = [], None
         result["steering"] = self.rows(
-            "SELECT request_id,text,mode,state,created_at,applied_at,replacement_experiment_id FROM steering WHERE experiment_id=? ORDER BY created_at",
+            "SELECT request_id,text,mode,state,created_at,applied_at,replacement_experiment_id,turn_id FROM steering WHERE experiment_id=? ORDER BY created_at",
             (eid,),
         )
         for name, table in (
@@ -1562,6 +1569,18 @@ class Store:
                     except ValueError as exc:
                         raise Conflict(str(exc)) from None
                     contract4 = exp["contract"].get("execution_contract") == 4
+                    reason = payload.get("reason")
+                    if reason is not None:
+                        reason = reason.strip()
+                        if not (
+                            contract4
+                            and pending.get("kind") == "approval"
+                            and pending.get("rpc_id") is None
+                            and payload["answer"] == "decline"
+                        ):
+                            raise Conflict("only a declined research approval takes a reason")
+                        if not reason or len(reason.encode()) > 1000:
+                            raise Conflict("a decline reason must be 1 to 1000 UTF-8 bytes")
                     if (
                         contract4
                         and pending.get("kind") == "approval"
@@ -1573,7 +1592,7 @@ class Store:
                             raise Conflict("this research question already has an answer")
                         from .research.owner_tool import save_answer
 
-                        save_answer(self, db, eid, pending, payload["answer"], now=now)
+                        save_answer(self, db, eid, pending, payload["answer"], now=now, reason=reason)
                     else:
                         before = dict(pending)
                         pending["answer"] = payload["answer"]

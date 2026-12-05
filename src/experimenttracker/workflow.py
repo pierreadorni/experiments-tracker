@@ -51,6 +51,7 @@ from .remote import RemoteSlurmScheduler
 from .research import readback as research_readback
 from .research.dispatch import PHASE as RESEARCH_PHASE
 from .research.dispatch import ResearchDispatch
+from .research.live_steering import LiveSteering
 from .research.session import first_turn, follow_up_turn
 from .research.settlement import complete as settle_research_turn
 from .resolver import TurnResolver
@@ -160,6 +161,7 @@ class Workflow:
         # The Autopilot service; callers read it as ``research.service``.
         self.research = SimpleNamespace(service=Autopilot(store, config))
         self.research_dispatch = ResearchDispatch(self, partial(settle_research_turn, self))
+        self.live_steering = LiveSteering(self)
         self.resolver = TurnResolver(self)
         self.submission_lock = asyncio.Lock()
         # Intent IDs whose external submission is crossing the scheduler boundary right
@@ -304,6 +306,8 @@ class Workflow:
         return {
             "experiment_cancellation": True,
             "experiment_title_editing": True,
+            # Contract 4 steering reaches a running turn, and a declined approval takes a reason.
+            "research_steering": True,
             "implementation_repair": not contract_three_archived,
             "branch_integration": True,
             "execution_contract_3_archived": contract_three_archived,
@@ -756,6 +760,8 @@ class Workflow:
         queue_late_reports(self)
         await self.conversation.advance()
         await self.integration_resolver.advance()
+        # Steering reaches a running turn first; otherwise the next turn carries it.
+        await self.live_steering.advance()
         await self.prepare_research_turns()
         await self.research_dispatch.advance()
         await self.advance_title()

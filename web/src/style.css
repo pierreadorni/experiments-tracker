@@ -3547,3 +3547,25 @@ progress::-moz-progress-bar {
 .integration-panel > .muted {
   margin: 14px 0 0;
 }
+.over-limit {
+  color: var(--danger, #a24839);
+}
+.steering-history {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 14px;
+  display: grid;
+  gap: 8px;
+}
+.steering-history li {
+  display: grid;
+  gap: 2px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}
+.decision .plan-feedback {
+  margin-top: 14px;
+}
+.decision .plan-feedback textarea {
+  width: 100%;
+}

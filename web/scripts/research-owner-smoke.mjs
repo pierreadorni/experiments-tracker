@@ -64,7 +64,14 @@ try {
   assert.equal(await page.getByText('May this exact objective proceed?').count(), 1);
   assert.equal(await page.getByText('Run the bounded synthetic CPU comparison only.').count(), 1);
   assert.equal(await page.getByText(/PRIVATE CHECKPOINT/).count(), 0);
-  assert.equal(await page.locator('.plan-review, .steering-panel, .stage-timeline').count(), 0);
+  assert.equal(await page.locator('.plan-review, .stage-timeline').count(), 0);
+  // Contract 4 steering is available; with a decision open it points to Decline with a reason.
+  const steering = page.getByRole('region', { name: 'Steer the agent', exact: true });
+  await steering.getByText(/waiting for your decision above/).waitFor();
+  await page.getByRole('button', { name: 'Decline with a reason…', exact: true }).click();
+  await page.getByLabel('What should the agent change?').fill('Plan the jobs on Jean Zay.');
+  await page.getByRole('button', { name: 'Decline with reason', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   assert.equal(await page.getByRole('heading', { name: 'Stages', exact: true }).count(), 0);
   assert.equal(await page.getByRole('tab', { name: 'Report', exact: true }).count(), 1);
   await mkdir(output, { recursive: true });
@@ -96,7 +103,7 @@ try {
     fullPage: true,
   });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-  assert.equal(await page.locator('.plan-review, .steering-panel, .stage-timeline').count(), 0);
+  assert.equal(await page.locator('.plan-review, .stage-timeline').count(), 0);
   await page.setViewportSize({ width: 1365, height: 1000 });
 
   const responseWait = page.waitForResponse(
