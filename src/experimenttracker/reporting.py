@@ -28,7 +28,9 @@ def artifact_id(exp, name):
 
 
 class Evidence:
-    def __init__(self, exp, root, records, *, metric_source_ids=None, result_receipts=None):
+    def __init__(
+        self, exp, root, records, *, metric_source_ids=None, result_receipts=None, metric_sources=None
+    ):
         self.exp, self.root = exp, root
         contract = exp["contract"].get("execution_contract")
         iteration = contract == 3
@@ -50,7 +52,13 @@ class Evidence:
             metrics = [m for identity in metric_source_ids for m in self.json(identity)["metrics"]]
         elif research:
             metrics = []
-            for receipt in result_receipts or []:
+            receipts = result_receipts or []
+            if metric_sources is not None:
+                registered = {receipt.get("artifact_id") for receipt in receipts}
+                if not set(metric_sources) <= registered:
+                    raise ValueError("metric source is not a registered research result")
+                receipts = [receipt for receipt in receipts if receipt.get("artifact_id") in metric_sources]
+            for receipt in receipts:
                 identity = receipt.get("artifact_id")
                 record = self.records.get(identity)
                 if (
@@ -65,6 +73,8 @@ class Evidence:
                 result_value = self.json(identity)
                 metrics.extend(result_value["metrics"])
                 self.read(identity)
+        elif metric_sources is not None:
+            raise ValueError("metric_sources applies only to contract 4 research results")
         elif iteration and metric_source_ids is not None:
             metrics = [m for identity in metric_source_ids for m in self.json(identity)["metrics"]]
         elif iteration and not result:
@@ -92,7 +102,11 @@ class Evidence:
         for m in metrics:
             key = m["name"], m["variant"]
             if key in self.metrics:
-                raise ValueError("ambiguous metric reference")
+                raise ValueError(
+                    "ambiguous metric reference: several metric sources define "
+                    f"{m['name']!r} for variant {m['variant']!r}"
+                    + ("; select the report's metric_sources" if research else "")
+                )
             self.metrics[key] = m
 
     def read(self, identity):
@@ -326,7 +340,9 @@ figure{margin:30px 0}img{display:block;width:100%;height:auto;max-width:720px;ma
 def build_report(exp, root, records, document, version, *, preview=False, result_receipts=None):
     """Reproducible package. Outputs use fresh versioned names; existing bytes never change."""
     doc = ReportDocument.model_validate(document)
-    evidence = Evidence(exp, root, records, result_receipts=result_receipts)
+    evidence = Evidence(
+        exp, root, records, result_receipts=result_receipts, metric_sources=doc.metric_sources
+    )
     validate_document(evidence, doc)
     prefix = f"report-v{version}"
     report_name = "report.html" if version == 1 else prefix + ".html"

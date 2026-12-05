@@ -2,7 +2,7 @@ import json
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, FiniteFloat, StrictInt, model_validator
+from pydantic import Field, FiniteFloat, StrictInt, field_validator, model_validator
 
 from .config import JobResources, StrictModel
 from .execution_settings import ExecutionSettings
@@ -735,6 +735,23 @@ class ReportDocument(StrictModel):
         description="Lead summary: the question and the main findings with their key numbers.",
     )
     blocks: list[ReportBlock] = Field(min_length=1, description="The ordered body of the report.")
+    metric_sources: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description=(
+            "Contract 4 only: artifact_id values of the registered results whose metrics this report "
+            "references. Omit to use every registered result. List them to leave out smoke or diagnostic "
+            "results whose metric names and variants repeat; those results stay in the evidence."
+        ),
+    )
+
+    @field_validator("metric_sources")
+    @classmethod
+    def unique_metric_sources(cls, value):
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("metric_sources must not repeat a result")
+        return value
 
 
 class PresentCommand(StrictModel):

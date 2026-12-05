@@ -148,6 +148,48 @@ def test_contract_four_metrics_load_only_registered_result_receipts(tmp_path):
         reporting.Evidence(exp, tmp_path, records, result_receipts=receipts)
 
 
+def test_contract_four_report_selects_metric_sources_over_colliding_diagnostics(tmp_path):
+    exp = {"id": str(uuid4()), "evidence_revision": 1, "contract": {"execution_contract": 4}}
+    records, receipts = [], []
+    for label, value in (("smoke", 0.1), ("full", 0.7)):
+        name = f"result-{label}.json"
+        path = tmp_path / name
+        path.write_text(
+            json.dumps({"metrics": [{"name": "mse", "variant": "linear", "value": value, "unit": ""}]})
+        )
+        record = {
+            "id": str(uuid4()),
+            "name": name,
+            "path": str(path),
+            "size": path.stat().st_size,
+            "sha256": artifacts.sha256(path),
+            "evidence_revision": 1,
+        }
+        records.append(record)
+        receipts.append(
+            {"artifact_id": record["id"], "name": name, "sha256": record["sha256"], "size": record["size"]}
+        )
+    smoke, full = records
+    with pytest.raises(ValueError, match="select the report's metric_sources"):
+        reporting.Evidence(exp, tmp_path, records, result_receipts=receipts)
+    selected = {**document(), "metric_sources": [full["id"]]}
+    evidence = reporting.Evidence(
+        exp, tmp_path, records, result_receipts=receipts, metric_sources=selected["metric_sources"]
+    )
+    assert evidence.metric(type("Ref", (), {"name": "mse", "variant": "linear"})())["value"] == 0.7
+    assert evidence.metric_source_ids == [full["id"]]
+    name, _ = reporting.build_report(
+        exp, tmp_path, records, selected, 1, preview=True, result_receipts=receipts
+    )
+    assert name == "report.html"
+    with pytest.raises(ValueError, match="not a registered research result"):
+        reporting.Evidence(exp, tmp_path, records, result_receipts=receipts, metric_sources=[str(uuid4())])
+    with pytest.raises(ValidationError, match="must not repeat"):
+        ReportDocument.model_validate({**document(), "metric_sources": [full["id"], full["id"]]})
+    with pytest.raises(ValueError, match="only to contract 4"):
+        reporting.Evidence({**exp, "contract": {}}, tmp_path, records, metric_sources=[full["id"]])
+
+
 def test_curve_reduction_and_ordering_are_derived_from_saved_records(tmp_path):
     exp, records, evidence = evidence_fixture(tmp_path)
     doc = ReportDocument.model_validate(

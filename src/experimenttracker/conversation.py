@@ -44,7 +44,11 @@ class Conversation:
         report = json.loads(current["document"]) if current else None
         if research:
             evidence = reporting.Evidence(
-                exp, root, records, result_receipts=self.workflow.research_result_receipts(exp["id"])
+                exp,
+                root,
+                records,
+                result_receipts=self.workflow.research_result_receipts(exp["id"]),
+                metric_sources=(report or {}).get("metric_sources"),
             )
             results = {"metrics": list(evidence.metrics.values())}
             analysis = {"summary": report["standfirst"]} if report else {}
