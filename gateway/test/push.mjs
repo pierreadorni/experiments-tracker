@@ -358,3 +358,81 @@ test('migration 0011 copies old follows by key and ignores repeats', async () =>
     .all();
   assert.deepEqual(rows.results, [{ key: `experiment:${id}`, created_at: 5 }]);
 });
+async function put(key, revision, document, notify) {
+  const r = await req(
+    `/api/executor/relay/projections/${key}`,
+    { schema_version: 1, key, revision, ...(document === null ? {} : { document }), notify },
+    true,
+    'PUT',
+  );
+  assert.equal(r.status, 200, await r.clone().text());
+  await settled();
+}
+const attention = (key, fingerprint, targets = [key, 'all']) => ({
+  fingerprint,
+  title: 'Synthetic experiment',
+  body: `Question: ${fingerprint}`,
+  url: '/?experiment=x&focus=question',
+  alert: true,
+  targets,
+});
+test('a device-wide follow covers every experiment once, beside legacy follows', async () => {
+  const exp = await create();
+  const key = `experiment:${exp.id}`;
+  const followAll = async (following) => {
+    const body = { schema_version: 1, request_id: randomUUID(), subscription, following };
+    const r = await req('/api/push/follows/all', body);
+    assert.equal(r.status, 200, await r.clone().text());
+    await settled();
+  };
+  let sent = deliveries.length;
+  await followAll(true);
+  assert.equal(deliveries.length, sent + 1);
+  assert.equal(deliveries.at(-1).url, '/');
+  assert.equal(deliveries.at(-1).experiment_id, '');
+  await follow(exp); // a legacy experiment follow on the same device
+  const status = await (
+    await req('/api/push/follows/status', { endpoint: subscription.endpoint })
+  ).json();
+  assert.deepEqual(status.keys.sort(), ['all', key]);
+  // One notice per device, tagged with its experiment.
+  sent = deliveries.length;
+  await put(key, 2, { ...exp, revision: 2 }, attention(key, 'q1'));
+  assert.equal(deliveries.length, sent + 1);
+  assert.equal(deliveries.at(-1).experiment_id, exp.id);
+  // A publication without notify, or with an unchanged fingerprint, delivers nothing.
+  await put(key, 3, { ...exp, revision: 3 }, attention(key, 'q1'));
+  await put(key, 4, { ...exp, revision: 4 });
+  assert.equal(deliveries.length, sent + 1);
+  // An experiment never followed on its own is covered, as are Autopilot notices.
+  const other = await create();
+  const otherKey = `experiment:${other.id}`;
+  await put(otherKey, 2, { ...other, revision: 2 }, attention(otherKey, 'r1'));
+  assert.equal(deliveries.length, sent + 2);
+  assert.equal(deliveries.at(-1).experiment_id, other.id);
+  await put('autopilot:synthetic', 1, {}, attention('autopilot:synthetic', 'n1', ['all']));
+  assert.equal(deliveries.length, sent + 3);
+  assert.equal(deliveries.at(-1).experiment_id, '');
+  // A tombstone drops notices about its key that the device-wide follow queued.
+  responseStatus = 503;
+  await put(otherKey, 3, { ...other, revision: 3 }, attention(otherKey, 'r2'));
+  const queued = () =>
+    db
+      .prepare("SELECT count(*) AS n FROM relay_push_outbox WHERE key='all' AND substr(id,1,?)=?")
+      .bind(otherKey.length + 1, `${otherKey}:`)
+      .first();
+  assert.equal((await queued()).n, 2);
+  await put(otherKey, 4, null);
+  assert.equal((await queued()).n, 0);
+  responseStatus = 201;
+  // Unfollowing all leaves the legacy follow.
+  await followAll(false);
+  const keys = await db
+    .prepare("SELECT key FROM relay_follows WHERE subscription_id!='copy-dev'")
+    .all();
+  assert.deepEqual(
+    keys.results.map((r) => r.key),
+    [key],
+  );
+  await follow(exp, false);
+});

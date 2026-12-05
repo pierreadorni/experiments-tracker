@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from . import clock, creation_policy, legacy_archive
+from . import attention, clock, creation_policy, legacy_archive
 from .config import ProjectConfig
 from .core import (
     action_obligations,
@@ -142,6 +142,10 @@ class Conflict(ValueError):
     pass
 
 
+# Owner attention commands; they apply to every live experiment, cancelled ones included.
+OWNER_ATTENTION_KINDS = ("report_seen", "notifications", "attention_ack")
+
+
 class Store:
     """One process owns the database. Every domain mutation emits a durable outbox reference."""
 
@@ -153,7 +157,7 @@ class Store:
         reader.db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False)
         reader.db.row_factory = sqlite3.Row
         version = reader.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-        if version not in (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27):
+        if version not in (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28):
             reader.close()
             raise RuntimeError("start the owner to migrate this database before detailed inspection")
         return reader
@@ -521,7 +525,41 @@ class Store:
                 db.execute("ALTER TABLE steering ADD COLUMN turn_id TEXT")
                 db.execute("INSERT INTO schema_version VALUES(27)")
             version = 27
-        if version != 27:
+        if version == 27:
+            with self.tx() as db:
+                # Owner attention: a per-experiment mute and last opened report, and the
+                # acknowledged failures, holds and refusals. NULL muted is the creation default;
+                # NULL announced is a push baseline taken silently at the next publication.
+                db.execute("""CREATE TABLE experiment_attention(
+                    experiment_id TEXT PRIMARY KEY REFERENCES experiments(id), muted INTEGER,
+                    report_seen INTEGER NOT NULL DEFAULT 0, announced TEXT DEFAULT '[]',
+                    updated_at REAL NOT NULL)""")
+                db.execute("""CREATE TABLE attention_acks(
+                    experiment_id TEXT NOT NULL REFERENCES experiments(id), item_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(experiment_id,item_id))""")
+                now = clock.now()
+                # Existing experiments are unmuted with every ready report already seen, and
+                # earlier failures and refusals are history: none lights up on upgrade.
+                db.execute(
+                    "INSERT INTO experiment_attention SELECT e.id,0,COALESCE((SELECT MAX(r.version) "
+                    "FROM report_versions r WHERE r.experiment_id=e.id AND r.state='ready'),0),NULL,? "
+                    "FROM experiments e",
+                    (now,),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO attention_acks SELECT experiment_id,'command_rejected:'||id,"
+                    "'upgrade',? FROM inbox WHERE kind='command_rejected'",
+                    (now,),
+                )
+                for row in db.execute("SELECT id FROM experiments WHERE phase='failed'").fetchall():
+                    seq = attention.changed_seq(db, row["id"], "phase", "failed")
+                    db.execute(
+                        "INSERT OR IGNORE INTO attention_acks VALUES(?,?,'upgrade',?)",
+                        (row["id"], f"failed:{seq}", now),
+                    )
+                db.execute("INSERT INTO schema_version VALUES(28)")
+            version = 28
+        if version != 28:
             raise RuntimeError("unsupported database schema version")
 
     def continue_action(self, action, *, request_id=None, feedback=None, _db=None):
@@ -801,6 +839,7 @@ class Store:
                 integration = self._projected_integration(eid)
                 if integration:
                     result["integration"] = integration
+        result["attention"], _ = attention.evaluate(self, result)
         return public_projection(result)
 
     def _projected_branch(self, eid):
@@ -1439,7 +1478,7 @@ class Store:
                         )
                 if (
                     exp["phase"] == "cancelled"
-                    and kind not in ("note", "delete", "edit_title")
+                    and kind not in ("note", "delete", "edit_title", *OWNER_ATTENTION_KINDS)
                     and not (kind == "action" and payload["action"] == "cancel")
                 ):
                     raise Conflict("experiment has been cancelled")
@@ -1682,6 +1721,13 @@ class Store:
                     else:
                         contract.pop("dont_merge", None)
                     db.execute("UPDATE experiments SET contract=? WHERE id=?", (encode(contract), eid))
+                elif kind == "report_seen":
+                    attention.save_report_seen(db, eid, payload["version"], now)
+                elif kind == "notifications":
+                    attention.save_muted(db, eid, payload["muted"], now)
+                elif kind == "attention_ack":
+                    if attention.acknowledge(db, exp, payload["id"], request_id, now) == "refused":
+                        raise Conflict("a question, turn or plan review clears only when answered")
                 else:
                     raise ValueError("unknown command")
                 phase = db.execute("SELECT phase FROM experiments WHERE id=?", (eid,)).fetchone()[0]

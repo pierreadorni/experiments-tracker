@@ -4,317 +4,439 @@
     "revision": 3,
     "phase": "running",
     "hold_reason": null,
+    "error": null,
     "brief": "Compare optimizers",
+    "title": null,
     "contract": {
+      "execution_contract": 4,
       "project": {
         "id": "my project/a"
       }
     }
   },
+  "facts": {
+    "muted": false,
+    "report_seen": 0,
+    "acks": [],
+    "newest_ready": 0,
+    "rejected": [],
+    "turn": null,
+    "failed_seq": 0,
+    "hold_seq": 0
+  },
   "cases": {
-    "plain_running_phase": {},
-    "pending_request": {
-      "pending_request": {
-        "id": "req-1"
+    "plain_running": {},
+    "owner_question": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
+        }
       }
     },
-    "answered_request": {
-      "pending_request": {
-        "id": "req-1",
-        "answer": "yes"
+    "orchestrator_question": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false,
+          "respondent": "orchestrator"
+        }
       }
     },
-    "expired_request": {
-      "pending_request": {
-        "id": "req-1",
-        "expired": true
+    "answered_question": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false,
+          "answer": "yes"
+        }
+      }
+    },
+    "expired_question": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": true
+        }
+      }
+    },
+    "question_on_failed": {
+      "experiment": {
+        "phase": "failed",
+        "error": "Training diverged",
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
+        }
       },
-      "hold_reason": "waiting_for_quota"
-    },
-    "request_on_failed": {
-      "phase": "failed",
-      "pending_request": {
-        "id": "req-1"
+      "facts": {
+        "failed_seq": 7
       }
     },
-    "complete_with_report": {
-      "phase": "complete",
-      "active_report_id": "rep-9",
-      "stages": [
-        {
-          "id": "a",
-          "state": "complete"
+    "approval": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-2",
+          "method": "item/commandExecution/requestApproval",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Approve the objective?",
+                "options": []
+              }
+            ],
+            "objective": "Beat the baseline by 2 points"
+          },
+          "expired": false,
+          "kind": "approval"
         }
-      ]
+      }
     },
-    "complete_by_version": {
-      "phase": "complete",
-      "report_versions": [
-        {
-          "version": 2,
-          "state": "ready"
-        },
-        {
-          "version": 5,
-          "state": "draft"
-        },
-        {
-          "version": 4,
-          "state": "ready"
+    "owner_turn_without_request": {
+      "facts": {
+        "turn": {
+          "id": "turn-9",
+          "status": "needs_owner",
+          "summary": "I need\nthe dataset path"
         }
-      ]
+      }
     },
-    "complete_no_reports": {
-      "phase": "complete"
-    },
-    "failed": {
-      "phase": "failed",
-      "stages": [
-        {
-          "id": "a",
-          "state": "complete"
-        },
-        {
-          "id": "b",
-          "state": "failed"
+    "owner_turn_with_request": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
         }
-      ]
+      },
+      "facts": {
+        "turn": {
+          "id": "turn-9",
+          "status": "needs_owner",
+          "summary": "Asked"
+        }
+      }
     },
-    "cancelled": {
-      "phase": "cancelled"
+    "owner_turn_on_contract3": {
+      "experiment": {
+        "contract": {
+          "execution_contract": 3,
+          "project": {
+            "id": "my project/a"
+          }
+        }
+      },
+      "facts": {
+        "turn": {
+          "id": "turn-9",
+          "status": "needs_owner",
+          "summary": "x"
+        }
+      }
     },
     "plan_review": {
-      "plan_review": {
-        "state": "awaiting_review",
-        "revision": 7
-      }
-    },
-    "hold": {
-      "hold_reason": "agent_quota_low"
-    },
-    "demo_title_analysis": {
-      "title": null,
-      "analysis": {
-        "title": "Analysed title"
-      },
-      "brief": "",
-      "contract": {
-        "synthetic_demo": true
-      }
-    },
-    "empty_everything": {
-      "brief": "",
-      "contract": null
-    },
-    "running_job": {
-      "stages": [
-        {
-          "id": "fit_model",
-          "state": "running"
+      "experiment": {
+        "contract": {
+          "execution_contract": 3,
+          "project": {
+            "id": "my project/a"
+          }
         },
-        {
-          "id": "eval",
-          "state": "pending"
-        }
-      ],
-      "jobs": [
-        {
-          "stage_id": "fit_model",
-          "state": "submitted",
-          "scheduler_state": "RUNNING"
-        }
-      ],
-      "snapshot": {
-        "plan": {
-          "stages": [
-            {
-              "id": "fit_model",
-              "title": "Fit model"
-            }
-          ]
+        "plan_review": {
+          "state": "awaiting_review",
+          "revision": 2,
+          "summary": "Two stages",
+          "stages": []
         }
       }
     },
-    "queued_job_review_title": {
-      "stages": [
-        {
-          "id": "s1",
-          "state": "running"
-        }
-      ],
-      "jobs": [
-        {
-          "stage_id": "s1",
-          "state": "submitted",
-          "scheduler_state": "PENDING"
-        }
-      ],
-      "plan_review": {
-        "state": "approved",
-        "revision": 1,
-        "stages": [
+    "failed": {
+      "experiment": {
+        "phase": "failed",
+        "error": "Training diverged"
+      },
+      "facts": {
+        "failed_seq": 7
+      }
+    },
+    "failed_acknowledged": {
+      "experiment": {
+        "phase": "failed",
+        "error": "Training diverged"
+      },
+      "facts": {
+        "failed_seq": 7,
+        "acks": ["failed:7"]
+      }
+    },
+    "owner_hold": {
+      "experiment": {
+        "hold_reason": "submission_uncertain"
+      },
+      "facts": {
+        "hold_seq": 12
+      }
+    },
+    "progress_hold": {
+      "experiment": {
+        "hold_reason": "quota_hold"
+      }
+    },
+    "cancellation_unconfirmed": {
+      "experiment": {
+        "phase": "cancelled",
+        "hold_reason": "cancellation_unconfirmed"
+      },
+      "facts": {
+        "hold_seq": 4
+      }
+    },
+    "command_rejected": {
+      "facts": {
+        "rejected": [
           {
-            "id": "s1",
-            "title": "Review title"
+            "id": "r-1",
+            "text": "Command could not be applied: experiment has been cancelled"
           }
         ]
       }
     },
-    "submitting_job": {
-      "stages": [
-        {
-          "id": "s_x",
-          "state": "submitting"
+    "question_ack_ignored": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
         }
-      ],
-      "jobs": [
-        {
-          "stage_id": "s_x",
-          "state": "submitting",
-          "scheduler_state": null
-        }
-      ]
+      },
+      "facts": {
+        "acks": ["request:req-1"]
+      }
     },
-    "no_scheduler_state": {
-      "stages": [
-        {
-          "id": "s_x",
-          "state": "running"
-        }
-      ],
-      "jobs": [
-        {
-          "stage_id": "s_x",
-          "state": "submitted",
-          "scheduler_state": null
-        }
-      ]
-    },
-    "accounting": {
-      "stages": [
-        {
-          "id": "s_x",
-          "state": "running"
-        }
-      ],
-      "jobs": [
-        {
-          "stage_id": "s_x",
-          "state": "submitted",
-          "scheduler_state": "COMPLETED"
-        }
-      ]
-    },
-    "completing": {
-      "stages": [
-        {
-          "id": "s_x",
-          "state": "running"
-        }
-      ],
-      "jobs": [
-        {
-          "stage_id": "s_x",
-          "state": "submitted",
-          "scheduler_state": "COMPLETING"
-        }
-      ]
-    },
-    "other_scheduler_state": {
-      "stages": [
-        {
-          "id": "s_x",
-          "state": "running"
-        }
-      ],
-      "jobs": [
-        {
-          "stage_id": "s_x",
-          "state": "submitted",
-          "scheduler_state": "NODE_FAIL"
-        }
-      ]
-    },
-    "running_prefers_over_queued": {
-      "stages": [
-        {
-          "id": "a",
-          "state": "running"
+    "priority": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
         },
-        {
-          "id": "b",
-          "state": "running"
-        }
-      ],
-      "jobs": [
-        {
-          "stage_id": "a",
-          "state": "submitted",
-          "scheduler_state": "PENDING"
-        },
-        {
-          "stage_id": "b",
-          "state": "submitted",
-          "scheduler_state": "RUNNING"
-        }
-      ]
+        "hold_reason": "agent_dispatch_uncertain"
+      },
+      "facts": {
+        "hold_seq": 3,
+        "rejected": [
+          {
+            "id": "r-1",
+            "text": "Command could not be applied: x"
+          }
+        ],
+        "newest_ready": 2
+      }
     },
-    "stage_without_job": {
-      "stages": [
-        {
-          "id": "s_x",
-          "state": "running"
-        },
-        {
-          "id": "s_y",
-          "state": "complete"
+    "unread_report": {
+      "facts": {
+        "newest_ready": 3,
+        "report_seen": 2
+      }
+    },
+    "report_seen": {
+      "facts": {
+        "newest_ready": 3,
+        "report_seen": 3
+      }
+    },
+    "already_announced": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
         }
-      ]
+      },
+      "announced": ["request:req-1"]
     },
-    "checking_outputs": {
-      "stages": [
-        {
-          "id": "s_x",
-          "state": "running"
+    "report_while_question_announced": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
         }
-      ],
-      "jobs": [
-        {
-          "stage_id": "s_x",
-          "state": "complete",
-          "scheduler_state": "COMPLETED"
+      },
+      "facts": {
+        "newest_ready": 4,
+        "report_seen": 1
+      },
+      "announced": ["request:req-1"]
+    },
+    "muted": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
         }
-      ]
+      },
+      "facts": {
+        "muted": true
+      }
     },
-    "job_without_stage_row": {
-      "stages": [],
-      "jobs": [
-        {
-          "stage_id": "orphan_stage",
-          "state": "submitted",
-          "scheduler_state": "RUNNING"
+    "baseline": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-1",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Which dataset split should I use?",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
         }
-      ]
+      },
+      "announced": null
     },
-    "unicode_and_truncation": {
-      "title": "T\u00e9st \ud83d\ude00 title",
-      "hold_reason": "r",
-      "stages": [
-        {
-          "id": "a",
-          "state": "complete"
+    "demo_title": {
+      "experiment": {
+        "title": "Optimizer study",
+        "phase": "failed",
+        "contract": {
+          "execution_contract": 4,
+          "synthetic_demo": true,
+          "project": {
+            "id": "p"
+          }
         }
-      ]
+      },
+      "facts": {
+        "failed_seq": 1
+      }
     },
-    "long_title_surrogate_cut": {
-      "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00z"
-    },
-    "long_body_surrogate_cut": {
-      "hold_reason": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\ud83d\ude00zz"
-    },
-    "control_chars": {
-      "pending_request": {
-        "id": "a\"b\\c\n\u0001\u007f"
+    "long_question": {
+      "experiment": {
+        "pending_request": {
+          "id": "req-3",
+          "method": "item/tool/requestUserInput",
+          "params": {
+            "questions": [
+              {
+                "id": "question",
+                "question": "Choose very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very carefully 😀",
+                "options": []
+              }
+            ]
+          },
+          "expired": false
+        }
       }
     }
   }

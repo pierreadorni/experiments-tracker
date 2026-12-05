@@ -19,10 +19,10 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from .. import clock
+from .. import attention, clock
 from ..knowledge import Knowledge
 from ..store import public_projection
-from .notifications import autopilot_notification, experiment_notification
+from .notifications import autopilot_notification
 
 BLOB_MAX = 10 * 1024 * 1024  # the Worker's relay blob cap
 _FILE_SHA = {}  # (path, size, mtime_ns) -> sha256, so an unchanged paper is hashed once
@@ -212,6 +212,17 @@ class Projections:
         "FROM stage_activity s WHERE s.action_id=d.action_id),0)) AS changed "
         "FROM discussions d JOIN experiments e ON e.id=d.experiment_id WHERE e.deleted_at IS NULL"
     )
+
+    def projects(self):
+        """The catalog, each project with its attention counts: live experiments that need
+        the owner, experiments with an unread report, and unresolved Autopilot notices."""
+        counts = attention.project_counts(self.store)
+        return {
+            "projects": [
+                {**p, "attention": counts.get(p.get("id"), dict(attention.EMPTY_COUNTS))}
+                for p in self.catalog
+            ]
+        }
 
     def inbox(self):
         entries = self.store.rows(
@@ -410,7 +421,7 @@ class Projections:
                 document = self.maintenance() if self.maintenance else None
             else:
                 document = {
-                    "projects": lambda: {"projects": self.catalog},
+                    "projects": self.projects,
                     "status": lambda: self.status,
                     "inbox": self.inbox,
                 }[kind]()
@@ -425,8 +436,10 @@ class Projections:
         return [built for key in self.keys() if (built := self.build(key))]
 
 
-def envelope(projection):
-    """The publication envelope; notifications belong to experiment and Autopilot documents."""
+def envelope(projection, notify=None):
+    """The publication envelope. An experiment's ``notify`` comes from the publisher, which
+    knows the attention it announced last (``notifications.experiment_notification``); an
+    Autopilot document derives its own."""
     result = {
         "schema_version": 1,
         "key": projection["key"],
@@ -434,10 +447,9 @@ def envelope(projection):
         "document": projection["document"],
     }
     kind = parse_key(projection["key"])
-    notify = None
-    if kind == "experiment":
-        notify = experiment_notification(projection["document"])
-    elif kind == "autopilot":
+    if kind != "experiment":
+        notify = None
+    if kind == "autopilot":
         notify = autopilot_notification(projection["key"].partition(":")[2], projection["document"])
     if notify:
         result["notify"] = notify

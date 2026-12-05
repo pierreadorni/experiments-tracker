@@ -208,6 +208,30 @@ class DontMergeCommand(StrictModel):
     value: bool = Field(strict=True)
 
 
+class ReportSeenCommand(StrictModel):
+    """The owner opened this report version; the saved seen version only rises."""
+
+    schema_version: Literal[1] = 1
+    request_id: UUID
+    version: StrictInt = Field(ge=1, le=2**31 - 1)
+
+
+class NotificationsCommand(StrictModel):
+    """Mute or unmute push notifications for one experiment, on every device."""
+
+    schema_version: Literal[1] = 1
+    request_id: UUID
+    muted: bool = Field(strict=True)
+
+
+class AttentionAckCommand(StrictModel):
+    """Acknowledge one failure, hold or refused command by its attention identity."""
+
+    schema_version: Literal[1] = 1
+    request_id: UUID
+    id: str = Field(min_length=1, max_length=300)
+
+
 def request_answer(pending, answer):
     method = pending["method"]
     if method == "item/tool/requestUserInput":

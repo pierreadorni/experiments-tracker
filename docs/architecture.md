@@ -109,9 +109,18 @@ outbound, commits each command locally and settles it with a receipt. The browse
 reads projections and blobs and posts generic commands; refusals come back in
 receipts. The local FastAPI server serves the same projection and command endpoints,
 so the UI has one data layer. The Worker also holds the browser session, PWA assets
-and Web Push follows keyed by projection. Pre-relay D1 tables remain, unused, so
+and Web Push follows keyed by projection, or `all` for every experiment on a device. Pre-relay D1 tables remain, unused, so
 migrations stay append-only. Published views stay available while the executor is
 offline.
+
+**Attention.** Each experiment view carries `attention`, derived by the executor:
+`needs_you` (the most urgent owner question or approval, a `needs_owner` turn without
+one, a legacy plan review, a failure, an owner-only hold or a refused command),
+`unread_report` (the newest ready report above the one the owner last opened) and
+`muted`. The `projects` view counts them per project. Owner commands `report_seen`,
+`notifications` and `attention_ack` save these choices on the executor. A push is sent
+only when an item enters attention since the last accepted publication, never for
+progress or a muted experiment; Autopilot member experiments start muted.
 
 Browser identity and the executor credential are separate. Hosting is
 owner-private. The service worker caches installation assets only, not research

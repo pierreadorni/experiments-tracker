@@ -26,6 +26,8 @@ def test_reference_outbox_migration_preserves_saved_history(runtime):
     store, *_ = runtime
     eid = publication_experiment(store)
     with store.tx() as db:
+        db.execute("DROP TABLE attention_acks")
+        db.execute("DROP TABLE experiment_attention")
         db.execute("ALTER TABLE steering DROP COLUMN thread_id")
         db.execute("ALTER TABLE steering DROP COLUMN turn_id")
         db.execute("ALTER TABLE jobs DROP COLUMN observation_error")
@@ -36,7 +38,7 @@ def test_reference_outbox_migration_preserves_saved_history(runtime):
     before = {name: store.rows(f"SELECT * FROM {name}") for name in ("experiments", "events", "outbox")}
     migrated = Store(store.path)
     try:
-        assert migrated.one("SELECT MAX(version) AS version FROM schema_version")["version"] == 27
+        assert migrated.one("SELECT MAX(version) AS version FROM schema_version")["version"] == 28
         assert migrated.rows("SELECT * FROM artifact_registrations") == []
         assert migrated.rows("SELECT * FROM obligations") == []
         assert migrated.rows("SELECT * FROM experiment_branches") == []

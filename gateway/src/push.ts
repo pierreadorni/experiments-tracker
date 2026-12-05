@@ -65,9 +65,15 @@ export const pushFollowSchema = z
   })
   .strict();
 
+// The device-wide follow key: every experiment in every project, including later ones.
+export const FOLLOW_ALL = 'all';
+// A follow is live while it is device-wide or its projection is published.
+export const FOLLOW_LIVE = `(f.key='${FOLLOW_ALL}' OR EXISTS(SELECT 1 FROM relay_projections p WHERE p.key=f.key AND p.payload IS NOT NULL))`;
+
 // Delivery is driven by the executor's notify envelope on a projection PUT (T5.2f).
-// A changed fingerprint queues one delivery per device following any target; a
-// tombstone drops the follows of its key. Both are guarded by the stored revision.
+// A changed fingerprint queues one delivery per device following any target (a device
+// following all experiments and one of them gets one); a tombstone drops the follows
+// of its key. Both are guarded by the stored revision.
 export type RelayNotify = {
   fingerprint: string;
   title: string;
@@ -89,24 +95,26 @@ export function relayPushStatements(env: Env, key: string, revision: number, not
     timestamp: Date.now(),
   });
   const statements = [];
-  // Only a notice about its own experiment replaces that experiment's older pending notice.
-  if (notify.targets.length === 1 && notify.targets[0] === key)
+  // An experiment's notice replaces its own older pending notices (ids start with its key).
+  const experiment = key.startsWith('experiment:') ? key.slice(11) : '';
+  if (experiment)
     statements.push(
       env.DB.prepare(
-        `UPDATE relay_push_outbox SET state='superseded' WHERE key=? AND revision<? AND state='pending' AND ${live}`,
-      ).bind(key, revision, key, revision),
+        `UPDATE relay_push_outbox SET state='superseded' WHERE substr(id,1,?)=? AND revision<? AND state='pending' AND ${live}`,
+      ).bind(key.length + 1, `${key}:`, revision, key, revision),
     );
   statements.push(
     env.DB.prepare(
       `INSERT OR IGNORE INTO relay_push_outbox(id,subscription_id,key,revision,payload,next_attempt_at,created_at)
-      SELECT ? || ':' || f.subscription_id,f.subscription_id,MIN(f.key),?,json_set(?,'$.experiment_id',substr(MIN(f.key),12)),?,?
-      FROM relay_follows f JOIN relay_projections p ON p.key=f.key
-      WHERE f.key IN (SELECT value FROM json_each(?)) AND p.payload IS NOT NULL AND ${live}
+      SELECT ? || ':' || f.subscription_id,f.subscription_id,MIN(f.key),?,json_set(?,'$.experiment_id',?),?,?
+      FROM relay_follows f
+      WHERE f.key IN (SELECT value FROM json_each(?)) AND ${FOLLOW_LIVE} AND ${live}
       GROUP BY f.subscription_id`,
     ).bind(
       `${key}:${revision}`,
       revision,
       payload,
+      experiment,
       now,
       now,
       JSON.stringify(notify.targets),
@@ -120,11 +128,10 @@ export function relayTombstoneStatements(env: Env, key: string, revision: number
   const gone =
     'EXISTS(SELECT 1 FROM relay_projections WHERE key=? AND revision=? AND payload IS NULL)';
   return [
-    env.DB.prepare(`DELETE FROM relay_push_outbox WHERE key=? AND ${gone}`).bind(
-      key,
-      key,
-      revision,
-    ),
+    // Queued notices about the key, whichever follow (its own or device-wide) queued them.
+    env.DB.prepare(
+      `DELETE FROM relay_push_outbox WHERE (key=? OR substr(id,1,?)=?) AND ${gone}`,
+    ).bind(key, key.length + 1, `${key}:`, key, revision),
     env.DB.prepare(`DELETE FROM relay_follows WHERE key=? AND ${gone}`).bind(key, key, revision),
   ];
 }
@@ -159,8 +166,8 @@ export async function drainPush(env: Env) {
       if (!claimed) return;
       const subscription = await env.DB.prepare(
         `SELECT s.subscription FROM push_subscriptions s
-      JOIN relay_follows f ON f.subscription_id=s.id JOIN relay_projections p ON p.key=f.key
-      WHERE s.id=? AND f.key=? AND p.payload IS NOT NULL`,
+      JOIN relay_follows f ON f.subscription_id=s.id
+      WHERE s.id=? AND f.key=? AND ${FOLLOW_LIVE}`,
       )
         .bind(row.subscription_id, row.key)
         .first<{ subscription: string }>();

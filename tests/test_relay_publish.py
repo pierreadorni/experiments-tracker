@@ -138,7 +138,7 @@ async def test_backfill_blob_first_scrubbed_status_and_unchanged_views_stay_quie
     assert worker.blobs == {artifact_id: f"experiment:{eid}"}
     order = [call[1] for call in worker.calls]
     assert order.index(f"blobs/{artifact_id}") < order.index(f"projections/experiment:{eid}")
-    assert worker.projections[f"experiment:{eid}"]["body"]["notify"]["fingerprint"]
+    assert "notify" not in worker.projections[f"experiment:{eid}"]["body"]  # a silent push baseline
     status = json.dumps(worker.projections["status"]["document"])
     assert str(config.state_dir) not in status and "/opt/other" not in status
     assert "/secret/checkout" not in json.dumps(worker.projections["projects"]["document"])

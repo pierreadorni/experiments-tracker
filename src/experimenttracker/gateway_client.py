@@ -8,11 +8,12 @@ from uuid import UUID
 
 import httpx
 
-from . import artifacts, clock
+from . import artifacts, attention, clock
 from .knowledge import Knowledge
 from .legacy_archive import ALL_REVISIONS_EVIDENCE_CONTRACTS
 from .projects import Projects
 from .publish.commands import Services, dispatch
+from .publish.notifications import experiment_notification
 from .publish.projections import (
     AGGREGATES,
     BLOB_MAX,
@@ -267,11 +268,13 @@ class GatewayClient:
             built["document"] = scrub_local(built["document"], roots, paths=key == "status")
             if parse_key(key) in AGGREGATES and prior and prior[1] == wire_digest(built["document"]):
                 return
+            notify = announce = None
             if key.startswith("experiment:"):
                 await self.relay_upload_blobs(key, built["document"])
+                notify, announce = self.relay_attention(key, built["document"], prior)
             elif key.startswith("autopilot:"):
                 await self.relay_upload_autopilot_blobs(key, projections, built["document"])
-            body = envelope(built)
+            body = envelope(built, notify)
         await self.relay_request(
             "PUT",
             "/api/executor/relay/projections/" + quote(key, safe=":"),
@@ -279,6 +282,8 @@ class GatewayClient:
             headers={"Content-Type": "application/json"},
         )
         if key.startswith("experiment:") and built:
+            # The Worker accepted this revision: what it announced is the next comparison.
+            attention.save_announced(self.store, key.partition(":")[2], announce, clock.now())
             # The Worker accepted this revision: its events are delivered (retention reads this).
             with self.store.tx() as db:
                 db.execute(
@@ -286,6 +291,14 @@ class GatewayClient:
                     "(SELECT id FROM events WHERE experiment_id=? AND revision<=?)",
                     (clock.now(), key.partition(":")[2], built["revision"]),
                 )
+
+    def relay_attention(self, key, document, prior):
+        """Return ``(notify, identities)``: push only for items entering attention since the
+        last accepted publication. A key the Worker has never held is a silent baseline."""
+        eid = key.partition(":")[2]
+        _, items = attention.evaluate(self.store, self.store.experiment(eid))
+        announced = attention.announced(self.store, eid) if prior else None
+        return experiment_notification(document, items, announced), [i["id"] for i in items]
 
     async def relay_upload_blobs(self, key, document):
         # Blobs are accepted before the document revision that references them.

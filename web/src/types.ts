@@ -81,7 +81,32 @@ export const defaultExecution: ExecutionSettings = {
   rsync_down: '',
   poll_seconds: 600,
 };
+// Owner attention, derived by the executor (src/experimenttracker/attention.py).
+export type AttentionKind =
+  | 'question'
+  | 'approval'
+  | 'owner_turn'
+  | 'plan_review'
+  | 'failed'
+  | 'hold'
+  | 'command_rejected';
+export type Attention = {
+  // The most urgent blocking item; acknowledgeable only for failed, hold and command_rejected.
+  needs_you: { kind: AttentionKind; text: string; id: string; acknowledgeable: boolean } | null;
+  // The newest ready report version above the version the owner last opened.
+  unread_report: { version: number } | null;
+  // Push notifications muted for this experiment, on every device.
+  muted: boolean;
+};
+// Per project in the `projects` projection: live experiments that need the owner, with an
+// unread report, and unresolved Autopilot researcher_input/handoff notices.
+export type ProjectAttention = {
+  needs_you: number;
+  unread_reports: number;
+  autopilot_notices: number;
+};
 export type Project = {
+  attention?: ProjectAttention;
   execution?: ExecutionSettings;
   id: string;
   name: string;
@@ -102,6 +127,7 @@ export type ProjectReceipt = {
   project: Project | null;
 };
 export type Experiment = {
+  attention?: Attention;
   autopilot_stage_holds?: { stage_id: string; attempt: number; reason: string; detail: string }[];
   autopilot?: { run_id: string; project_id: string; purpose: string; deferred: number } | null;
   partial_results?: {

@@ -1,15 +1,18 @@
-"""Notification text for a published experiment view (port of gateway/src/push.ts).
+"""Push text for published views: only a transition into owner attention notifies.
 
-The fingerprint must equal the TypeScript one on gateway/test/fixtures/notification_cases.json.
+An experiment notifies when an attention item (``attention.derive``) is active now and was
+not at the last publication the Worker accepted; progress, stages and holds the owner
+cannot resolve never notify, and a muted experiment never does. The fingerprint names the
+entering items, so the Worker's fingerprint comparison drops a replay of the same entry.
+Golden cases: gateway/test/fixtures/notification_inputs.json and notification_expected.json.
 """
 
 import json
 import re
 from urllib.parse import quote
 
-
-def _pretty(value):
-    return value.replace("_", " ")
+ALL = "all"  # the device-wide follow key: every experiment in every project
+_SAFE = "-_.!~*'()"
 
 
 def _slice(text, limit):
@@ -27,88 +30,40 @@ def _stringify(value):
     )
 
 
-def _execution(job, state, stage_id, jobs):
-    if not job:
-        done = any(j["stage_id"] == stage_id and j["state"] == "complete" for j in jobs)
-        return "Checking outputs" if done else "Running"
-    if job["state"] == "submitting":
-        return "Submitting"
-    if not state:
-        return "Waiting for scheduler"
-    if state in ("PENDING", "CONFIGURING"):
-        return "Queued"
-    if state in ("ACCOUNTING_PENDING", "COMPLETED"):
-        return "Waiting for accounting"
-    if state == "COMPLETING":
-        return "Finishing"
-    if state == "RUNNING":
-        return "Running"
-    return f"Scheduler: {_pretty(state.lower())}"
+_BODY = {
+    "question": "Question: {}",
+    "approval": "Approval needed: {}",
+    "owner_turn": "Needs you: {}",
+    "plan_review": "Plan ready for review: {}",
+    "failed": "Stopped: {}",
+    "hold": "Stopped: {}",
+    "command_rejected": "{}",
+    "report": "{}",
+}
 
 
-def _status(exp):
-    """Return (status, alert, identity) from explicit published state only."""
-    phase, hold = exp["phase"], exp.get("hold_reason")
-    request, review = exp.get("pending_request"), exp.get("plan_review")
-    if (
-        request
-        and not request.get("expired")
-        and not request.get("answer")
-        and phase not in ("failed", "cancelled")
-    ):
-        if request.get("respondent") == "orchestrator":
-            return "Waiting for project orchestrator", False, request["id"]
-        return "Your response is needed", True, request["id"]
-    if phase == "complete":
-        ready = [r["version"] for r in exp.get("report_versions") or [] if r["state"] == "ready"]
-        return "Report ready", True, exp.get("active_report_id") or str(max([1, *ready]))
-    if phase == "failed":
-        return "Experiment failed", True, ""
-    if phase == "cancelled":
-        return "Experiment cancelled", False, ""
-    if review and review["state"] == "awaiting_review":
-        return "Plan ready for your approval", True, str(review["revision"])
-    if hold:
-        return f"On hold · {_pretty(hold)}", False, ""
-    jobs, stages = exp.get("jobs") or [], exp.get("stages") or []
-    active = [j for j in jobs if j["state"] in ("submitting", "submitted")]
-
-    def first(test):
-        return next((j for j in active if test(j)), None)
-
-    # Prefer actual running compute, then queued work, over stage rows.
-    job = (
-        first(lambda j: j["scheduler_state"] == "RUNNING")
-        or first(lambda j: j["scheduler_state"] == "COMPLETING")
-        or first(lambda j: j["state"] == "submitting")
-        or first(lambda j: (j["scheduler_state"] or "") in ("PENDING", "CONFIGURING"))
-        or first(lambda j: not j["scheduler_state"])
-        or (active[0] if active else None)
-    )
-    stage = next((s for s in stages if job and s["id"] == job["stage_id"]), None) or next(
-        (s for s in stages if s["state"] in ("running", "dispatching", "submitting")), None
-    )
-    if not (stage or job):
-        return _pretty(phase), False, ""
-    stage_id = job["stage_id"] if job else stage["id"]
-    plans = ((exp.get("snapshot") or {}).get("plan") or {}).get("stages") or []
-    reviews = (review or {}).get("stages") or []
-    plan = next((s["title"] for s in plans if s["id"] == stage_id), None)
-    review_title = next((s["title"] for s in reviews if s["id"] == stage_id), None)
-    title = plan or review_title or _pretty(stage_id)
-    return f"{title} · {_execution(job, job and job.get('scheduler_state'), stage_id, jobs)}", False, ""
+def experiment_link(exp, **extra):
+    """``/?project=<p>&experiment=<id>`` plus ``report=<version>`` or ``focus=<kind>``."""
+    contract = exp.get("contract") or {}
+    project = exp.get("project_id") or (contract.get("project") or {}).get("id") or "test-project"
+    query = [("project", project), ("experiment", exp["id"]), *((k, str(v)) for k, v in extra.items())]
+    return "/?" + "&".join(f"{k}={quote(v, safe=_SAFE)}" for k, v in query)
 
 
-def experiment_notification(exp):
-    status, alert, identity = _status(exp)
-    stages = exp.get("stages") or []
-    count = (
-        f" · {sum(s['state'] == 'complete' for s in stages)}/{len(stages)} stages complete"
-        if stages and exp["phase"] != "complete"
-        else ""
-    )
+def experiment_notification(exp, items, announced):
+    """The notify envelope for the items entering attention, or None.
+
+    ``items`` are the active attention items, most urgent first; ``announced`` the identities
+    active at the last accepted publication, or None for a silent baseline.
+    """
+    if announced is None or (exp.get("attention") or {}).get("muted"):
+        return None
+    entering = [i for i in items if i["id"] not in set(announced)]
+    if not entering:
+        return None
+    top = entering[0]
     demo = "Demo · " if (exp.get("contract") or {}).get("synthetic_demo") else ""
-    body = _slice(f"{demo}{status}{count}", 240)
+    body = _slice(demo + _BODY[top["kind"]].format(top["text"]), 240)
     title = _slice(
         exp.get("title")
         or (exp.get("analysis") or {}).get("title")
@@ -116,16 +71,17 @@ def experiment_notification(exp):
         or "ExperimentTracker",
         100,
     )
-    contract = exp.get("contract") or {}
-    project = exp.get("project_id") or (contract.get("project") or {}).get("id") or "test-project"
-    safe = "-_.!~*'()"
+    if top["kind"] == "report":
+        url = experiment_link(exp, report=top["id"].partition(":")[2])
+    else:
+        url = experiment_link(exp, focus=top["kind"])
     return {
-        "fingerprint": _stringify([body, identity]),
+        "fingerprint": _stringify(["attention", sorted(i["id"] for i in entering)]),
         "title": title,
         "body": body,
-        "url": f"/?project={quote(project, safe=safe)}&experiment={quote(exp['id'], safe=safe)}",
-        "alert": alert,
-        "targets": [f"experiment:{exp['id']}"],
+        "url": url,
+        "alert": True,
+        "targets": [f"experiment:{exp['id']}", ALL],
     }
 
 
@@ -133,28 +89,28 @@ NOTIFY_TARGETS_MAX = 50
 
 
 def autopilot_notification(project_id, view):
-    """Attention notices of a project run, for devices following its linked experiments.
+    """One push per researcher_input or handoff notice, to every device following all
+    experiments and to devices following one of the run's experiments.
 
-    The newest unresolved researcher_input or handoff notice names the notification, so a
-    repeated publication of the same notice stays silent.
+    The newest such notice, resolved or not, names the fingerprint: resolving it never
+    re-announces an older one. Experiment mutes do not apply.
     """
     if not (view.get("policy") or {}).get("notifications"):
         return None
-    notices = [
-        n
-        for n in view.get("notices") or []
-        if not n.get("resolved_at") and n.get("kind") in ("researcher_input", "handoff")
-    ]
-    # The Worker refuses a notify envelope with more than 50 targets.
-    targets = [f"experiment:{e['experiment_id']}" for e in view.get("experiments") or []][:NOTIFY_TARGETS_MAX]
-    if not notices or not targets:
+    notices = sorted(
+        (n for n in view.get("notices") or [] if n.get("kind") in ("researcher_input", "handoff")),
+        key=lambda n: n.get("created_at") or 0,
+        reverse=True,
+    )
+    if not notices or notices[0].get("resolved_at"):
         return None
-    safe = "-_.!~*'()"
+    # The Worker refuses a notify envelope with more than 50 targets.
+    targets = [ALL, *(f"experiment:{e['experiment_id']}" for e in view.get("experiments") or [])]
     return {
         "fingerprint": _stringify(["autopilot", notices[0]["id"]]),
         "title": "Research Autopilot",
         "body": _slice(str(notices[0]["text"]), 240),
-        "url": f"/?project={quote(project_id, safe=safe)}&view=memory",
+        "url": f"/?project={quote(project_id, safe=_SAFE)}&view=memory",
         "alert": True,
-        "targets": targets,
+        "targets": targets[:NOTIFY_TARGETS_MAX],
     }

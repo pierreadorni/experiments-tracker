@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from experimenttracker import clock, creation_policy
 from experimenttracker.api import create_app
+from experimenttracker.attention import derive
 from experimenttracker.config import ProjectConfig
 from experimenttracker.engine.runner import Runner
 from experimenttracker.publish.notifications import experiment_notification
@@ -17,14 +18,17 @@ FIXTURES = Path(__file__).parents[1] / "gateway" / "test" / "fixtures"
 HEADERS = {"Authorization": "Bearer " + "t" * 40}
 
 
-def test_notification_equals_typescript_golden_file():
+def test_attention_and_push_equal_the_golden_cases():
     inputs = json.loads((FIXTURES / "notification_inputs.json").read_text())
     expected = json.loads((FIXTURES / "notification_expected.json").read_text())
     assert expected.keys() == inputs["cases"].keys()
-    for name, patch in inputs["cases"].items():
-        got = experiment_notification({**inputs["base"], **patch})
-        assert got.pop("targets") == [f"experiment:{inputs['base']['id']}"]
-        assert got == expected[name], name
+    for name, case in inputs["cases"].items():
+        exp = {**inputs["base"], **case.get("experiment", {})}
+        exp["attention"], items = derive(exp, {**inputs["facts"], **case.get("facts", {})})
+        notify = experiment_notification(exp, items, case.get("announced", []))
+        assert {"attention": exp["attention"], "notify": notify} == expected[name], name
+        if notify:
+            assert notify["targets"] == [f"experiment:{exp['id']}", "all"] and notify["alert"] is True
 
 
 @pytest.fixture
@@ -111,9 +115,12 @@ def test_envelope_digest_and_aggregate_revisions(served):
     inbox = projections.build("inbox", last_acked=2**60)
     assert inbox["revision"] == 2**60 + 1
     assert digest(inbox["document"]) == digest(json.loads(json.dumps(inbox["document"])))
-    sent = envelope(projections.build(f"experiment:{eid}"))
-    assert sent["schema_version"] == 1 and sent["notify"]["targets"] == [f"experiment:{eid}"]
-    assert "notify" not in envelope(inbox)
+    built = projections.build(f"experiment:{eid}")
+    assert built["document"]["attention"] == {"needs_you": None, "unread_report": None, "muted": False}
+    sent = envelope(built)
+    assert sent["schema_version"] == 1 and "notify" not in sent
+    assert envelope(built, {"fingerprint": "f"})["notify"] == {"fingerprint": "f"}
+    assert "notify" not in envelope(inbox, {"fingerprint": "f"})
     assert parse_key("status") == "status" and parse_key("experiment:x") is None
 
 
@@ -167,15 +174,24 @@ def test_autopilot_notifications_name_the_newest_unresolved_attention_notice():
         "policy": {"notifications": True},
         "experiments": [{"experiment_id": "e1"}],
         "notices": [
-            {"id": "n2", "kind": "handoff", "text": "Paper ready", "resolved_at": None},
-            {"id": "n1", "kind": "budget", "text": "Low", "resolved_at": None},
+            {"id": "n3", "kind": "budget", "text": "Low", "resolved_at": None, "created_at": 3},
+            {"id": "n2", "kind": "handoff", "text": "Paper ready", "resolved_at": None, "created_at": 2},
+            {
+                "id": "n1",
+                "kind": "researcher_input",
+                "text": "Which venue?",
+                "resolved_at": None,
+                "created_at": 1,
+            },
         ],
     }
     sent = envelope({"key": "autopilot:p-q", "revision": 1, "document": view})
-    assert sent["notify"]["targets"] == ["experiment:e1"] and "n2" in sent["notify"]["fingerprint"]
+    # Every device following all experiments, then devices following a linked one.
+    assert sent["notify"]["targets"] == ["all", "experiment:e1"] and "n2" in sent["notify"]["fingerprint"]
     assert sent["notify"]["url"] == "/?project=p-q&view=memory" and sent["notify"]["alert"] is True
     assert "notify" not in envelope({"key": "autopilot:p", "revision": 1, "document": {**view, "policy": {}}})
-    view["notices"][0]["resolved_at"] = 5
+    # Resolving the newest notice never re-announces the older unresolved one.
+    view["notices"][1]["resolved_at"] = 5
     assert "notify" not in envelope({"key": "autopilot:p", "revision": 1, "document": view})
 
 

@@ -1,5 +1,7 @@
 import type { Env } from './index';
 import {
+  FOLLOW_ALL,
+  FOLLOW_LIVE,
   pushConfigured,
   pushEndpointSchema,
   pushFollowSchema,
@@ -149,7 +151,7 @@ async function putProjection(request: Request, env: Env, path: string) {
       typeof notify.alert !== 'boolean' ||
       !Array.isArray(t) ||
       t.length > 50 ||
-      !t.every((x) => typeof x === 'string' && KEY.test(x))
+      !t.every((x) => typeof x === 'string' && (x === FOLLOW_ALL || KEY.test(x)))
     )
       throw new Refusal(400, 'Invalid notify');
   }
@@ -182,7 +184,8 @@ async function putProjection(request: Request, env: Env, path: string) {
   throw new Refusal(409, 'stale revision');
 }
 
-const FOLLOW = new RegExp(`^experiment:${uuid}$`);
+// A device follows one experiment, or every experiment in every project (FOLLOW_ALL).
+const FOLLOW = new RegExp(`^(?:${FOLLOW_ALL}|experiment:${uuid})$`);
 const followOwner = (request: Request, env: Env) => pushOwner(request, env);
 
 async function followStatus(request: Request, env: Env) {
@@ -193,7 +196,7 @@ async function followStatus(request: Request, env: Env) {
   const found = await rows(
     env,
     `SELECT f.key FROM relay_follows f JOIN push_subscriptions s ON s.id=f.subscription_id
-    JOIN relay_projections p ON p.key=f.key WHERE s.id=? AND s.owner=? AND p.payload IS NOT NULL`,
+    WHERE s.id=? AND s.owner=? AND ${FOLLOW_LIVE}`,
     await pushHash(endpoint),
     followOwner(request, env),
   );
@@ -203,12 +206,15 @@ async function followStatus(request: Request, env: Env) {
 // Follow or unfollow one projection key. Receipts make a replayed request idempotent.
 async function follow(request: Request, env: Env, k: string) {
   if (!pushConfigured(env)) throw new Refusal(503, 'Notifications are not configured');
-  if (!FOLLOW.test(k)) throw new Refusal(400, 'Only experiments can be followed');
-  const projection = await first(
-    env,
-    'SELECT revision FROM relay_projections WHERE key=? AND payload IS NOT NULL',
-    k,
-  );
+  if (!FOLLOW.test(k)) throw new Refusal(400, 'Only experiments, or all of them, can be followed');
+  const everything = k === FOLLOW_ALL;
+  const projection = everything
+    ? { revision: 0 }
+    : await first(
+        env,
+        'SELECT revision FROM relay_projections WHERE key=? AND payload IS NOT NULL',
+        k,
+      );
   if (!projection) throw new Refusal(404, 'Unknown projection');
   const payload = pushFollowSchema.parse((await readJson(request, 8192)).value);
   // Import validates that the subscription point is actually on P-256.
@@ -260,14 +266,23 @@ async function follow(request: Request, env: Env, k: string) {
     ).bind(...mine),
   ];
   if (payload.following) {
-    const initial = {
-      title: 'ExperimentTracker',
-      body: 'You are following this experiment',
-      url: `/?experiment=${encodeURIComponent(k.slice(11))}`,
-      alert: true,
-      revision: projection.revision,
-      experiment_id: k.slice(11),
-    };
+    const initial = everything
+      ? {
+          title: 'ExperimentTracker',
+          body: 'This device will be notified when an experiment needs you',
+          url: '/',
+          alert: true,
+          revision: 0,
+          experiment_id: '',
+        }
+      : {
+          title: 'ExperimentTracker',
+          body: 'You are following this experiment',
+          url: `/?experiment=${encodeURIComponent(k.slice(11))}`,
+          alert: true,
+          revision: projection.revision,
+          experiment_id: k.slice(11),
+        };
     statements.push(
       env.DB.prepare(
         `INSERT INTO push_subscriptions(id,owner,subscription,updated_at)

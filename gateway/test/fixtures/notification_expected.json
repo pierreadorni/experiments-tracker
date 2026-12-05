@@ -1,205 +1,426 @@
 {
-  "plain_running_phase": {
-    "fingerprint": "[\"running\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "running",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "plain_running": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "pending_request": {
-    "fingerprint": "[\"Your response is needed\",\"req-1\"]",
-    "title": "Compare optimizers",
-    "body": "Your response is needed",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+  "owner_question": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"request:req-1\"]]",
+      "title": "Compare optimizers",
+      "body": "Question: Which dataset split should I use?",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=question",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "answered_request": {
-    "fingerprint": "[\"running\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "running",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "orchestrator_question": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "expired_request": {
-    "fingerprint": "[\"On hold · waiting for quota\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "On hold · waiting for quota",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "answered_question": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "request_on_failed": {
-    "fingerprint": "[\"Experiment failed\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "Experiment failed",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+  "expired_question": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "complete_with_report": {
-    "fingerprint": "[\"Report ready\",\"rep-9\"]",
-    "title": "Compare optimizers",
-    "body": "Report ready",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+  "question_on_failed": {
+    "attention": {
+      "needs_you": {
+        "kind": "failed",
+        "id": "failed:7",
+        "text": "Training diverged",
+        "acknowledgeable": true
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"failed:7\"]]",
+      "title": "Compare optimizers",
+      "body": "Stopped: Training diverged",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=failed",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "complete_by_version": {
-    "fingerprint": "[\"Report ready\",\"4\"]",
-    "title": "Compare optimizers",
-    "body": "Report ready",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+  "approval": {
+    "attention": {
+      "needs_you": {
+        "kind": "approval",
+        "id": "request:req-2",
+        "text": "Beat the baseline by 2 points",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"request:req-2\"]]",
+      "title": "Compare optimizers",
+      "body": "Approval needed: Beat the baseline by 2 points",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=approval",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "complete_no_reports": {
-    "fingerprint": "[\"Report ready\",\"1\"]",
-    "title": "Compare optimizers",
-    "body": "Report ready",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+  "owner_turn_without_request": {
+    "attention": {
+      "needs_you": {
+        "kind": "owner_turn",
+        "id": "turn:turn-9",
+        "text": "I need the dataset path",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"turn:turn-9\"]]",
+      "title": "Compare optimizers",
+      "body": "Needs you: I need the dataset path",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=owner_turn",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "failed": {
-    "fingerprint": "[\"Experiment failed · 1/2 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "Experiment failed · 1/2 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+  "owner_turn_with_request": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"request:req-1\"]]",
+      "title": "Compare optimizers",
+      "body": "Question: Which dataset split should I use?",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=question",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "cancelled": {
-    "fingerprint": "[\"Experiment cancelled\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "Experiment cancelled",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "owner_turn_on_contract3": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
   "plan_review": {
-    "fingerprint": "[\"Plan ready for your approval\",\"7\"]",
-    "title": "Compare optimizers",
-    "body": "Plan ready for your approval",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+    "attention": {
+      "needs_you": {
+        "kind": "plan_review",
+        "id": "plan_review:2",
+        "text": "Two stages",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"plan_review:2\"]]",
+      "title": "Compare optimizers",
+      "body": "Plan ready for review: Two stages",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=plan_review",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "hold": {
-    "fingerprint": "[\"On hold · agent quota low\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "On hold · agent quota low",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "failed": {
+    "attention": {
+      "needs_you": {
+        "kind": "failed",
+        "id": "failed:7",
+        "text": "Training diverged",
+        "acknowledgeable": true
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"failed:7\"]]",
+      "title": "Compare optimizers",
+      "body": "Stopped: Training diverged",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=failed",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "demo_title_analysis": {
-    "fingerprint": "[\"Demo · running\",\"\"]",
-    "title": "Analysed title",
-    "body": "Demo · running",
-    "url": "/?project=test-project&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "failed_acknowledged": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "empty_everything": {
-    "fingerprint": "[\"running\",\"\"]",
-    "title": "ExperimentTracker",
-    "body": "running",
-    "url": "/?project=test-project&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "owner_hold": {
+    "attention": {
+      "needs_you": {
+        "kind": "hold",
+        "id": "hold:submission_uncertain:12",
+        "text": "Job submission outcome needs checking",
+        "acknowledgeable": true
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"hold:submission_uncertain:12\"]]",
+      "title": "Compare optimizers",
+      "body": "Stopped: Job submission outcome needs checking",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=hold",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "running_job": {
-    "fingerprint": "[\"Fit model · Running · 0/2 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "Fit model · Running · 0/2 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "progress_hold": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "queued_job_review_title": {
-    "fingerprint": "[\"Review title · Queued · 0/1 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "Review title · Queued · 0/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "cancellation_unconfirmed": {
+    "attention": {
+      "needs_you": {
+        "kind": "hold",
+        "id": "hold:cancellation_unconfirmed:4",
+        "text": "Cancellation not confirmed",
+        "acknowledgeable": true
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"hold:cancellation_unconfirmed:4\"]]",
+      "title": "Compare optimizers",
+      "body": "Stopped: Cancellation not confirmed",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=hold",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "submitting_job": {
-    "fingerprint": "[\"s x · Submitting · 0/1 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "s x · Submitting · 0/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "command_rejected": {
+    "attention": {
+      "needs_you": {
+        "kind": "command_rejected",
+        "id": "command_rejected:r-1",
+        "text": "Command could not be applied: experiment has been cancelled",
+        "acknowledgeable": true
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"command_rejected:r-1\"]]",
+      "title": "Compare optimizers",
+      "body": "Command could not be applied: experiment has been cancelled",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=command_rejected",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "no_scheduler_state": {
-    "fingerprint": "[\"s x · Waiting for scheduler · 0/1 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "s x · Waiting for scheduler · 0/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "question_ack_ignored": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"request:req-1\"]]",
+      "title": "Compare optimizers",
+      "body": "Question: Which dataset split should I use?",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=question",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "accounting": {
-    "fingerprint": "[\"s x · Waiting for accounting · 0/1 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "s x · Waiting for accounting · 0/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "priority": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": {
+        "version": 2
+      },
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"command_rejected:r-1\",\"hold:agent_dispatch_uncertain:3\",\"report:2\",\"request:req-1\"]]",
+      "title": "Compare optimizers",
+      "body": "Question: Which dataset split should I use?",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=question",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "completing": {
-    "fingerprint": "[\"s x · Finishing · 0/1 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "s x · Finishing · 0/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "unread_report": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": {
+        "version": 3
+      },
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"report:3\"]]",
+      "title": "Compare optimizers",
+      "body": "Report v3 ready",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&report=3",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "other_scheduler_state": {
-    "fingerprint": "[\"s x · Scheduler: node fail · 0/1 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "s x · Scheduler: node fail · 0/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "report_seen": {
+    "attention": {
+      "needs_you": null,
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "running_prefers_over_queued": {
-    "fingerprint": "[\"b · Running · 0/2 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "b · Running · 0/2 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "already_announced": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "stage_without_job": {
-    "fingerprint": "[\"s x · Running · 1/2 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "s x · Running · 1/2 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "report_while_question_announced": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": {
+        "version": 4
+      },
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"report:4\"]]",
+      "title": "Compare optimizers",
+      "body": "Report v4 ready",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&report=4",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "checking_outputs": {
-    "fingerprint": "[\"s x · Checking outputs · 0/1 stages complete\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "s x · Checking outputs · 0/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "muted": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": true
+    },
+    "notify": null
   },
-  "job_without_stage_row": {
-    "fingerprint": "[\"orphan stage · Running\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "orphan stage · Running",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "baseline": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-1",
+        "text": "Which dataset split should I use?",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": null
   },
-  "unicode_and_truncation": {
-    "fingerprint": "[\"On hold · r · 1/1 stages complete\",\"\"]",
-    "title": "Tést 😀 title",
-    "body": "On hold · r · 1/1 stages complete",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
+  "demo_title": {
+    "attention": {
+      "needs_you": {
+        "kind": "failed",
+        "id": "failed:1",
+        "text": "Experiment failed",
+        "acknowledgeable": true
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"failed:1\"]]",
+      "title": "Optimizer study",
+      "body": "Demo · Stopped: Experiment failed",
+      "url": "/?project=p&experiment=11111111-1111-4111-8111-111111111111&focus=failed",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   },
-  "long_title_surrogate_cut": {
-    "fingerprint": "[\"running\",\"\"]",
-    "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d",
-    "body": "running",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
-  },
-  "long_body_surrogate_cut": {
-    "fingerprint": "[\"On hold · hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\\ud83d\",\"\"]",
-    "title": "Compare optimizers",
-    "body": "On hold · hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\ud83d",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": false
-  },
-  "control_chars": {
-    "fingerprint": "[\"Your response is needed\",\"a\\\"b\\\\c\\n\\u0001\"]",
-    "title": "Compare optimizers",
-    "body": "Your response is needed",
-    "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111",
-    "alert": true
+  "long_question": {
+    "attention": {
+      "needs_you": {
+        "kind": "question",
+        "id": "request:req-3",
+        "text": "Choose very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very ve…",
+        "acknowledgeable": false
+      },
+      "unread_report": null,
+      "muted": false
+    },
+    "notify": {
+      "fingerprint": "[\"attention\",[\"request:req-3\"]]",
+      "title": "Compare optimizers",
+      "body": "Question: Choose very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very very ver",
+      "url": "/?project=my%20project%2Fa&experiment=11111111-1111-4111-8111-111111111111&focus=question",
+      "alert": true,
+      "targets": ["experiment:11111111-1111-4111-8111-111111111111", "all"]
+    }
   }
 }

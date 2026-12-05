@@ -19,6 +19,7 @@ from ..models import (
     ActionCommand,
     AnswerCommand,
     ApproveIntegrationCommand,
+    AttentionAckCommand,
     CreateExperiment,
     DeleteCommand,
     DiscussCommand,
@@ -26,8 +27,10 @@ from ..models import (
     EditTitleCommand,
     IntegrateCommand,
     NoteCommand,
+    NotificationsCommand,
     PlanReviewCommand,
     PresentCommand,
+    ReportSeenCommand,
     ReserveCommand,
     RevertIntegrationCommand,
     SteerCommand,
@@ -50,6 +53,9 @@ EXPERIMENT_KINDS = {
     "approve_integration": ApproveIntegrationCommand,
     "dont_merge": DontMergeCommand,
     "reserve": ReserveCommand,
+    "report_seen": ReportSeenCommand,
+    "notifications": NotificationsCommand,
+    "attention_ack": AttentionAckCommand,
 }
 OTHER_KINDS = ("project_create", "project_settings", "knowledge", "autopilot", "maintenance")
 KINDS = (*EXPERIMENT_KINDS, *OTHER_KINDS)
