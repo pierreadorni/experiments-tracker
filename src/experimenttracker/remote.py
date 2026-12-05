@@ -938,6 +938,22 @@ class RemoteSlurmScheduler(SlurmScheduler):
 
         return await self.transfer("down", download, identity=identity, result_path=name)
 
+    async def job_layout(self, job):
+        """This job's own saved route; a scheduler's current layout may name another intent."""
+        saved = json.loads(job.get("execution_manifest") or "{}").get("execution") or {}
+        layout = saved.get("layout")
+        if layout is None:
+            return await self.resolve()
+        if (
+            not isinstance(layout, dict)
+            or layout.get("host") != self.settings.ssh_host
+            or not isinstance(layout.get("remote_run"), str)
+            or not Path(layout["remote_run"]).is_absolute()
+            or not layout["remote_run"].endswith("/" + str(job.get("intent_id")) + "/run")
+        ):
+            raise ValueError("saved execution route differs from this job's exact attempt")
+        return layout
+
     async def fetch_progress(self, job, *, now):
         """Read the latest ``ET_PROGRESS`` sample from this job's remote stdout tail.
 
@@ -951,7 +967,7 @@ class RemoteSlurmScheduler(SlurmScheduler):
         name = job_log_name(job)
         if name is None:
             return None
-        layout = await self.resolve()
+        layout = await self.job_layout(job)
         path = str(Path(layout["remote_run"]) / name)
         script = f'test -f "$1" && tail -c {LOG_TAIL_BYTES} "$1" | base64 -w0 || true'
         encoded = await self.remote_command("sh", "-c", script, "sh", path, timeout=20)
@@ -966,7 +982,7 @@ class RemoteSlurmScheduler(SlurmScheduler):
         from .remote_preview import REMOTE_EVENT_READER
         from .tfevents import read_previews, selection
 
-        layout = await self.resolve()
+        layout = await self.job_layout(job)
 
         manifest = json.loads(job["execution_manifest"])
         display = selection(manifest, job["stage_id"])

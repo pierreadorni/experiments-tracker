@@ -75,14 +75,14 @@ async def test_remote_progress_reads_exact_bounded_tail_through_base64():
     calls = []
     payload = line(completed=2, total=8, timestamp=1100) + "é".encode()[:1]
 
-    async def resolve():
+    async def job_layout(job):
         return {"remote_run": "/remote/run"}
 
     async def remote_command(*args, timeout):
         calls.append(args)
         return base64.b64encode(payload).decode()
 
-    fake = SimpleNamespace(resolve=resolve, remote_command=remote_command)
+    fake = SimpleNamespace(job_layout=job_layout, remote_command=remote_command)
     sample = await RemoteSlurmScheduler.fetch_progress(fake, JOB, now=2000)
 
     assert sample == {"completed": 2, "total": 8, "reported_at": 1100, "eta_seconds": None}

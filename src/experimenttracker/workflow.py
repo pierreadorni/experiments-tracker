@@ -200,10 +200,12 @@ class Workflow:
         if self.config.mode == "demo":
             raise ResourceUnavailable("Jean Zay execution requires live mode; demo stays synthetic and local")
         settings = metadata["settings"] if metadata else exp["contract"]["execution"]
+        # A job with a saved route owns its scheduler: contract 4 keeps every
+        # intent at attempt 1, so an attempt key would share one job's layout.
         key = (
             exp["id"],
             job["intent_id"]
-            if job and iteration.enabled(exp)
+            if job and (iteration.enabled(exp) or metadata)
             else exp.get("_attempt_id", job["attempt"] if job else exp["evidence_revision"]),
             encode(settings),
         )

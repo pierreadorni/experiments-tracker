@@ -379,3 +379,65 @@ def test_remote_worker_rejects_retired_or_unknown_operations(operation):
 
     with pytest.raises(ValueError, match="unsupported remote worker operation"):
         iteration_operation(operation, None, "stage", "intent", {"intent_id": "intent"})
+
+
+@pytest.mark.asyncio
+async def test_c4_remote_progress_reads_each_jobs_own_saved_route(runtime, tmp_path):
+    """Contract-4 jobs all have attempt 1; each must still read its own remote run."""
+    store, _, _, wf = runtime
+    wf.config.mode = "live"
+    values = settings(wf, "test-project", context="jean-zay", remote_project="$WORK/example")
+    eid = seed_saved_contract4(store, "Synthetic remote progress routes.")
+    exp = store.experiment(eid)
+    contract = {**exp["contract"], "execution": values["execution"]}
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET contract=? WHERE id=?", (json.dumps(contract), eid))
+    exp = store.experiment(eid)
+    base = tmp_path / "remote" / ".experimenttracker" / "executions" / eid
+    jobs = []
+    for job_id in ("101", "102"):
+        intent = str(uuid4())
+        stage = "research-" + intent
+        layout = {
+            "host": exp["contract"]["execution"]["ssh_host"],
+            "remote_base": str(tmp_path / "remote"),
+            "remote_project": str(base / intent / "project"),
+            "remote_run": str(base / intent / "run"),
+            "local_project": str(tmp_path / "local"),
+            "local_run": str(tmp_path / "attempts" / intent),
+        }
+        manifest = {"executor": "slurm", "execution": {"settings": contract["execution"], "layout": layout}}
+        with store.tx() as db:
+            db.execute(
+                "INSERT INTO stages(experiment_id,id,updated_at) VALUES(?,?,?)", (eid, stage, time.time())
+            )
+            db.execute(
+                "INSERT INTO jobs(intent_id,experiment_id,stage_id,attempt,state,job_id,script_hash,resources,"
+                "snapshot_hash,created_at,execution_manifest) VALUES(?,?,?,1,'submitted',?,'x','{}','x',?,?)",
+                (intent, eid, stage, job_id, time.time(), json.dumps(manifest)),
+            )
+        jobs.append(store.one("SELECT * FROM jobs WHERE intent_id=?", (intent,)))
+
+    schedulers = [wf.scheduler_for(exp, job) for job in jobs]
+    assert schedulers[0] is not schedulers[1]
+    assert wf.scheduler_for(exp, jobs[0]) is schedulers[0]
+
+    # Even a scheduler bound to another intent reads only this job's saved route.
+    paths = []
+
+    async def remote_command(*args, timeout):
+        paths.append(args[4])
+        return ""
+
+    shared = schedulers[0]
+    shared.remote_command = remote_command
+    for job in jobs:
+        await shared.fetch_progress(job, now=time.time())
+    assert paths == [
+        f"{base}/{job['intent_id']}/run/et-{job['intent_id']}-{job['job_id']}.out" for job in jobs
+    ]
+
+    foreign = json.loads(jobs[0]["execution_manifest"])
+    foreign["execution"]["layout"]["remote_run"] = str(base / jobs[1]["intent_id"] / "run")
+    with pytest.raises(ValueError, match="exact attempt"):
+        await shared.job_layout({**jobs[0], "execution_manifest": json.dumps(foreign)})
