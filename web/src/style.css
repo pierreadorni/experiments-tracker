@@ -3569,3 +3569,9 @@ progress::-moz-progress-bar {
 .decision .plan-feedback textarea {
   width: 100%;
 }
+.experiment-pane > .steering-panel {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}

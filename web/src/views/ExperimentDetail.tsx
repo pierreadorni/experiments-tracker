@@ -498,22 +498,6 @@ export function ExperimentDetail(
               )}
             </section>
           )}
-          {exp.contract?.execution_contract === 4 &&
-            !terminal.includes(exp.phase) &&
-            !exp.deleted_at && (
-              <SteerAgent
-                key={`steer:${exp.id}`}
-                exp={exp}
-                busy={busy}
-                available={Boolean(status?.research_steering)}
-                queued={Boolean(exp.pending_commands?.some((c) => c.kind === 'steer'))}
-                onSend={(text) =>
-                  act(async () => {
-                    await send('steer', experimentKey(exp.id), { text, mode: 'later' });
-                  })
-                }
-              />
-            )}
           <div className="tabbar">
             <div
               className="tabs"
@@ -808,6 +792,22 @@ export function ExperimentDetail(
             )}
             {tab === 'Protocol' && <Protocol exp={exp} />}
           </div>
+          {exp.contract?.execution_contract === 4 &&
+            !terminal.includes(exp.phase) &&
+            !exp.deleted_at && (
+              <SteerAgent
+                key={`steer:${exp.id}`}
+                exp={exp}
+                busy={busy}
+                available={Boolean(status?.research_steering)}
+                queued={Boolean(exp.pending_commands?.some((c) => c.kind === 'steer'))}
+                onSend={(text) =>
+                  act(async () => {
+                    await send('steer', experimentKey(exp.id), { text, mode: 'later' });
+                  })
+                }
+              />
+            )}
         </div>
         {exp.phase === 'complete' && (
           <Conversation
