@@ -1068,8 +1068,6 @@ class Store:
         project = self.projects.get(payload.get("project_id") or "test-project")
         if not project or not project.writable or not project.checkout:
             raise Conflict("the research loop needs a writable Git project checkout")
-        if payload.get("reference_experiment_id"):
-            raise Conflict("the research loop does not copy a reference experiment snapshot")
         if payload.get("workspace_mode", "auto") == "shared":
             raise Conflict("the research loop needs its own named branch workspace")
         if not branch_workspace:
@@ -1303,10 +1301,8 @@ class Store:
                     reference = self.experiment(reference_id) if reference_id else None
                 except KeyError:
                     raise Conflict("unknown reference experiment") from None
-                if reference and (
-                    reference["deleted_at"] or reference["phase"] != "complete" or not reference["snapshot"]
-                ):
-                    raise Conflict("reference must be a completed experiment with a frozen protocol")
+                if reference and (reference["deleted_at"] or reference["phase"] != "complete"):
+                    raise Conflict("reference must be a completed experiment")
                 if (
                     reference
                     and reference["contract"].get("project", {}).get("id", "test-project") != project_id
@@ -1327,6 +1323,10 @@ class Store:
                             "explicit execution contract 4 is not enabled and eligible for this project"
                         )
                     self.require_research_workspace(payload, branch_workspace=branch_workspace)
+                elif reference and not reference["snapshot"]:
+                    # Contract 3 compares its protocol with the reference's frozen one;
+                    # a contract 4 reference is only a link to the earlier experiment.
+                    raise Conflict("reference must be a completed experiment with a frozen protocol")
                 contract = {
                     "schema_version": 1,
                     "recipe_id": "agent_experiment_v1",
@@ -1372,6 +1372,7 @@ class Store:
                         **{
                             field: reference["snapshot"].get(field)
                             for field in ("snapshot_hash", "parameters_hash", "data_hash", "test_hash")
+                            if reference["snapshot"]
                         },
                     }
                 db.execute(

@@ -175,17 +175,21 @@ def test_flagged_create_uses_one_authoritative_eligibility_result(runtime, confi
     assert len(store.rows("SELECT * FROM experiments")) == 1
 
 
-def test_flagged_project_refuses_a_reference_snapshot_path(runtime, config, tmp_path):
+def test_a_research_follow_up_links_a_completed_reference_without_copying_it(runtime, config, tmp_path):
     store, _, _, _ = runtime
-    project, _ = git_project(config, store, tmp_path, research_loop=False)
-    _, _, parent_receipt = create(store)
+    project, _ = git_project(config, store, tmp_path, research_loop=True)
+    _, _, parent_receipt = create(store, execution_contract=4)
     parent = parent_receipt["experiment_id"]
-    store.update(parent, phase="complete", snapshot={"snapshot_hash": "test"})
-    project.research_loop = True
-    store.projects[project.id] = project
-    with pytest.raises(Conflict, match="reference experiment snapshot"):
+    with pytest.raises(Conflict, match="reference must be a completed experiment"):
         create(store, execution_contract=4, reference_experiment_id=parent)
-    assert [row["id"] for row in store.rows("SELECT id FROM experiments")] == [parent]
+    # A contract 4 experiment never freezes a protocol; the follow-up only links it.
+    store.update(parent, phase="complete")
+    assert store.experiment(parent)["snapshot"] is None
+    _, _, child_receipt = create(store, execution_contract=4, reference_experiment_id=parent)
+    child = store.experiment(child_receipt["experiment_id"])
+    assert child["reference_experiment_id"] == parent
+    assert child["contract"]["reference"] == {"experiment_id": parent}
+    assert child["contract"]["execution_contract"] == 4
 
 
 def test_flagged_project_refuses_shared_or_ineligible_creates(runtime, config, tmp_path):

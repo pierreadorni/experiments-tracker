@@ -2,13 +2,12 @@
 
 from pathlib import Path
 
-import pytest
 from legacy_fixture import load_legacy_completed
 from test_conversation import send
 
 from experimenttracker import creation_policy
 from experimenttracker.config import ProjectConfig
-from experimenttracker.store import Conflict, encode
+from experimenttracker.store import encode
 from experimenttracker.workspaces import initialize_project
 
 
@@ -39,7 +38,7 @@ def followup_brief(agent):
     agent.begin = create
 
 
-async def test_candidate_followup_reference_refusal_is_durable_and_replay_does_not_create(
+async def test_candidate_followup_links_its_reference_once_and_replay_does_not_create_again(
     runtime, tmp_path, monkeypatch
 ):
     store, scheduler, agent, workflow = runtime
@@ -65,18 +64,19 @@ async def test_candidate_followup_reference_refusal_is_durable_and_replay_does_n
     assert action["state"] == "completed"
     await workflow.conversation.advance()
 
-    failed = store.one("SELECT * FROM discussions WHERE id=?", (identity,))
-    assert failed["state"] == "failed"
-    assert "does not copy a reference experiment snapshot" in failed["error"]
-    assert failed["followup_experiment_id"] is None
-    assert store.rows("SELECT * FROM commands WHERE origin='discussion'") == []
-    assert len(store.rows("SELECT * FROM experiments")) == 1
+    done = store.one("SELECT * FROM discussions WHERE id=?", (identity,))
+    assert done["state"] == "completed"
+    followup = done["followup_experiment_id"]
+    assert followup and len(store.rows("SELECT * FROM commands WHERE origin='discussion'")) == 1
+    child = store.experiment(followup)
+    assert child["contract"]["execution_contract"] == 4
+    assert child["reference_experiment_id"] == eid
+    assert child["contract"]["reference"]["experiment_id"] == eid
 
-    # Replaying the exact saved model result cannot turn the refusal into a create.
-    with pytest.raises(Conflict, match="does not copy a reference experiment snapshot"):
-        workflow.conversation.complete(message, action)
-    assert store.rows("SELECT * FROM commands WHERE origin='discussion'") == []
-    assert len(store.rows("SELECT * FROM experiments")) == 1
+    # Replaying the exact saved model result reuses the one follow-up.
+    workflow.conversation.complete(message, action)
+    assert len(store.rows("SELECT * FROM commands WHERE origin='discussion'")) == 1
+    assert len(store.rows("SELECT * FROM experiments")) == 2
     assert scheduler.submissions == 0 and agent.calls == 1
     await workflow.close()
 
