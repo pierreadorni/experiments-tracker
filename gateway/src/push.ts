@@ -93,6 +93,9 @@ export function relayPushStatements(env: Env, key: string, revision: number, not
     alert: notify.alert,
     revision,
     timestamp: Date.now(),
+    // The projection the notice is about: its revisions order notices, and the service
+    // worker tags non-experiment notices (an Autopilot project) by it.
+    key,
   });
   const statements = [];
   // An experiment's notice replaces its own older pending notices (ids start with its key).

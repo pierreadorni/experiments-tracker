@@ -28,7 +28,10 @@ self.addEventListener('push', event => {
     let data;
     try { data = event.data?.json(); } catch { /* Show a visible fallback for malformed messages. */ }
     const id = typeof data?.experiment_id === 'string' && /^[a-f0-9-]{36}$/.test(data.experiment_id) ? data.experiment_id : null;
-    const tag = id ? `experiment:${id}` : 'experimenttracker';
+    // Revisions are compared only within one tag: one experiment, or one other projection
+    // such as an Autopilot project, so notices about different projects never replace each other.
+    const key = typeof data?.key === 'string' && /^autopilot:[A-Za-z0-9_-]{1,100}$/.test(data.key) ? data.key : null;
+    const tag = id ? `experiment:${id}` : key || 'experimenttracker';
     let title = String(data?.title || 'ExperimentTracker').slice(0, 100);
     let body = String(data?.body || 'An experiment update is available.').slice(0, 240);
     let revision = Number.isSafeInteger(data?.revision) ? data.revision : -1;

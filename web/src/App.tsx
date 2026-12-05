@@ -85,6 +85,9 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   // The `projects` view carries each project's unresolved Autopilot notices.
   const [projectViews, setProjectViews] = useState<Project[]>([]);
+  // Set once experiments and projects have loaded: device notifications are compared only
+  // with real data, never with the empty list right after sign-in.
+  const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   // A push deep link: the experiment, and the item to focus or the report version to open.
   const notificationLink = useRef(deepLink(location.search));
@@ -234,11 +237,14 @@ export function App() {
       setExperiments(list.map((p) => p.document));
       setStatus(stat);
       setProjectViews(catalog?.document.projects || []);
+      setLoaded(true);
       setAuth(true);
       setOffline(false);
     } catch (e) {
-      if (e instanceof Unauthorized) setAuth(false);
-      else setOffline(true);
+      if (e instanceof Unauthorized) {
+        setAuth(false);
+        setLoaded(false);
+      } else setOffline(true);
     } finally {
       fetching.current = false;
     }
@@ -383,7 +389,7 @@ export function App() {
   const latest = useRef({ attended, counts, needsYou });
   latest.current = { attended, counts, needsYou };
   useEffect(() => {
-    if (auth !== true) return;
+    if (auth !== true || !loaded) return;
     const sync = () => {
       if (document.visibilityState !== 'visible') return;
       const { attended, counts, needsYou } = latest.current;
@@ -392,7 +398,7 @@ export function App() {
     sync();
     document.addEventListener('visibilitychange', sync);
     return () => document.removeEventListener('visibilitychange', sync);
-  }, [auth, waiting]);
+  }, [auth, loaded, waiting]);
   // Opening a report marks it read: at once on this page, on other devices once saved.
   const reportsMarked = useRef(new Set<string>());
   const markReportSeen = useCallback(

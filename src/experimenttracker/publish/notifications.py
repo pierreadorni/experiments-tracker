@@ -54,7 +54,7 @@ def experiment_notification(exp, items, announced):
     """The notify envelope for the items entering attention, or None.
 
     ``items`` are the active attention items, most urgent first; ``announced`` the identities
-    active at the last accepted publication, or None for a silent baseline.
+    active at the last accepted publication, or None (no attention schema) for no push.
     """
     if announced is None or (exp.get("attention") or {}).get("muted"):
         return None

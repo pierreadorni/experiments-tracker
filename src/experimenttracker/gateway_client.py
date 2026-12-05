@@ -177,6 +177,7 @@ class GatewayClient:
         if not isinstance(manifest, dict):
             raise ValueError("invalid relay revisions manifest")
         now = clock.now()
+        attention.republish(self.store)
         live = self.store.rows(
             "SELECT id,revision FROM experiments WHERE deleted_at IS NULL ORDER BY created_at"
         )
@@ -271,7 +272,7 @@ class GatewayClient:
             notify = announce = None
             if key.startswith("experiment:"):
                 await self.relay_upload_blobs(key, built["document"])
-                notify, announce = self.relay_attention(key, built["document"], prior)
+                notify, announce = self.relay_attention(key, built["document"])
             elif key.startswith("autopilot:"):
                 await self.relay_upload_autopilot_blobs(key, projections, built["document"])
             body = envelope(built, notify)
@@ -292,12 +293,14 @@ class GatewayClient:
                     (clock.now(), key.partition(":")[2], built["revision"]),
                 )
 
-    def relay_attention(self, key, document, prior):
+    def relay_attention(self, key, document):
         """Return ``(notify, identities)``: push only for items entering attention since the
-        last accepted publication. A key the Worker has never held is a silent baseline."""
+        last accepted publication; a new experiment's first publication pushes what already
+        needs the owner. Item text is scrubbed of executor-local paths like the document."""
         eid = key.partition(":")[2]
         _, items = attention.evaluate(self.store, self.store.experiment(eid))
-        announced = attention.announced(self.store, eid) if prior else None
+        items = scrub_local(items, local_roots(self.config))
+        announced = attention.announced(self.store, eid)
         return experiment_notification(document, items, announced), [i["id"] for i in items]
 
     async def relay_upload_blobs(self, key, document):

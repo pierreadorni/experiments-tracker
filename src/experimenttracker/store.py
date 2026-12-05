@@ -529,11 +529,12 @@ class Store:
             with self.tx() as db:
                 # Owner attention: a per-experiment mute and last opened report, and the
                 # acknowledged failures, holds and refusals. NULL muted is the creation default;
-                # NULL announced is a push baseline taken silently at the next publication.
+                # NULL announced means nothing announced yet (a new experiment pushes). A set
+                # `republish` asks the relay to publish the view once more (see attention.py).
                 db.execute("""CREATE TABLE experiment_attention(
                     experiment_id TEXT PRIMARY KEY REFERENCES experiments(id), muted INTEGER,
                     report_seen INTEGER NOT NULL DEFAULT 0, announced TEXT DEFAULT '[]',
-                    updated_at REAL NOT NULL)""")
+                    updated_at REAL NOT NULL, republish INTEGER)""")
                 db.execute("""CREATE TABLE attention_acks(
                     experiment_id TEXT NOT NULL REFERENCES experiments(id), item_id TEXT NOT NULL,
                     request_id TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(experiment_id,item_id))""")
@@ -542,8 +543,8 @@ class Store:
                 # earlier failures and refusals are history: none lights up on upgrade.
                 db.execute(
                     "INSERT INTO experiment_attention SELECT e.id,0,COALESCE((SELECT MAX(r.version) "
-                    "FROM report_versions r WHERE r.experiment_id=e.id AND r.state='ready'),0),NULL,? "
-                    "FROM experiments e",
+                    "FROM report_versions r WHERE r.experiment_id=e.id AND r.state='ready'),0),NULL,?,"
+                    "e.deleted_at IS NULL FROM experiments e",
                     (now,),
                 )
                 db.execute(
@@ -557,6 +558,9 @@ class Store:
                         "INSERT OR IGNORE INTO attention_acks VALUES(?,?,'upgrade',?)",
                         (row["id"], f"failed:{seq}", now),
                     )
+                # What is active now counts as announced; saved history is left untouched and
+                # the relay republishes each live view once (attention.republish).
+                attention.baseline(db)
                 db.execute("INSERT INTO schema_version VALUES(28)")
             version = 28
         if version != 28:
@@ -899,9 +903,14 @@ class Store:
                 db, row["experiment_id"], "discussion_updated", {"discussion_id": identity, "state": state}
             )
 
-    def emit(self, db, eid, kind, payload=None):
+    def emit(self, db, eid, kind, payload=None, *, touch=True):
+        """Record an event and bump the revision; ``touch`` also moves ``updated_at`` (owner
+        bookkeeping such as opening a report republishes without looking like activity)."""
         now = clock.now()
-        db.execute("UPDATE experiments SET revision=revision+1,updated_at=? WHERE id=?", (now, eid))
+        if touch:
+            db.execute("UPDATE experiments SET revision=revision+1,updated_at=? WHERE id=?", (now, eid))
+        else:
+            db.execute("UPDATE experiments SET revision=revision+1 WHERE id=?", (eid,))
         revision = db.execute("SELECT revision FROM experiments WHERE id=?", (eid,)).fetchone()[0]
         event_id = str(uuid4())
         db.execute(
@@ -1738,7 +1747,13 @@ class Store:
                 (request_id, eid, kind, origin, wire, "applied", encode(result), now),
             )
             if eid:
-                self.emit(db, eid, "command_applied", {"kind": kind, "request_id": request_id})
+                self.emit(
+                    db,
+                    eid,
+                    "command_applied",
+                    {"kind": kind, "request_id": request_id},
+                    touch=kind not in OWNER_ATTENTION_KINDS,
+                )
             return result
 
     def activity(self, action, item_id, kind, summary, state):

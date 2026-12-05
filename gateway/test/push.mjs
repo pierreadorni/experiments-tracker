@@ -413,6 +413,8 @@ test('a device-wide follow covers every experiment once, beside legacy follows',
   await put('autopilot:synthetic', 1, {}, attention('autopilot:synthetic', 'n1', ['all']));
   assert.equal(deliveries.length, sent + 3);
   assert.equal(deliveries.at(-1).experiment_id, '');
+  // Non-experiment notices name their projection, so the service worker tags each project apart.
+  assert.equal(deliveries.at(-1).key, 'autopilot:synthetic');
   // A tombstone drops notices about its key that the device-wide follow queued.
   responseStatus = 503;
   await put(otherKey, 3, { ...other, revision: 3 }, attention(otherKey, 'r2'));
@@ -424,9 +426,25 @@ test('a device-wide follow covers every experiment once, beside legacy follows',
   assert.equal((await queued()).n, 2);
   await put(otherKey, 4, null);
   assert.equal((await queued()).n, 0);
+  // A notice queued under `all` about an experiment the device also follows on its own
+  // survives unfollowing `all`: it moves to the experiment's own follow.
+  await put(key, 5, { ...exp, revision: 5 }, attention(key, 'q2'));
+  const pendingFor = (k) =>
+    db
+      .prepare('SELECT key FROM relay_push_outbox WHERE substr(id,1,?)=? AND state=?')
+      .bind(k.length + 3, `${k}:5:`, 'pending')
+      .all();
+  assert.deepEqual(
+    (await pendingFor(key)).results.map((r) => r.key),
+    ['all'],
+  );
   responseStatus = 201;
   // Unfollowing all leaves the legacy follow.
   await followAll(false);
+  assert.deepEqual(
+    (await pendingFor(key)).results.map((r) => r.key),
+    [key],
+  );
   const keys = await db
     .prepare("SELECT key FROM relay_follows WHERE subscription_id!='copy-dev'")
     .all();

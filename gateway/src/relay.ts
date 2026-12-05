@@ -260,6 +260,10 @@ async function follow(request: Request, env: Env, k: string) {
   const guard =
     'EXISTS(SELECT 1 FROM push_receipts WHERE request_id=? AND owner=? AND payload_hash=?)';
   const mine = [payload.request_id, owner, hash];
+  // Another follow of this device that names the projection a queued notice is about
+  // (notice ids start with that projection key); binds the follow key being removed.
+  const stillFollowed = `SELECT f.key FROM relay_follows f WHERE f.subscription_id=relay_push_outbox.subscription_id
+    AND f.key<>? AND substr(relay_push_outbox.id,1,length(f.key)+1)=f.key || ':' LIMIT 1`;
   const statements = [
     env.DB.prepare(
       'INSERT OR IGNORE INTO push_receipts(request_id,owner,payload_hash) VALUES(?,?,?)',
@@ -316,6 +320,12 @@ async function follow(request: Request, env: Env, k: string) {
       env.DB.prepare(
         `DELETE FROM relay_follows WHERE subscription_id=? AND key=? AND ${guard}`,
       ).bind(id, k, ...mine),
+      // A pending notice queued under this follow stays when the device still follows the
+      // projection it is about (an experiment also followed on its own); it moves to that key.
+      env.DB.prepare(
+        `UPDATE relay_push_outbox SET key=(${stillFollowed})
+        WHERE subscription_id=? AND key=? AND ${guard} AND (${stillFollowed}) IS NOT NULL`,
+      ).bind(k, id, k, ...mine, k),
       env.DB.prepare(
         `DELETE FROM relay_push_outbox WHERE subscription_id=? AND key=? AND ${guard}`,
       ).bind(id, k, ...mine),

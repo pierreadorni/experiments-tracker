@@ -1,5 +1,6 @@
 """Owner attention: derivation, owner commands, the upgrade, push transitions and project counts."""
 
+import json
 from uuid import uuid4
 
 from helpers import seed_saved_contract4
@@ -168,7 +169,7 @@ def test_owner_commands_through_the_local_api(served):  # noqa: F811
     assert built["document"]["attention"]["muted"] is True
 
 
-def test_upgrade_keeps_history_quiet(runtime):
+async def test_upgrade_keeps_history_quiet(config, runtime, tmp_path):
     store = runtime[0]
     old = seed_saved_contract4(store, "Synthetic historical brief.")
     ready_report(store, old)
@@ -187,18 +188,40 @@ def test_upgrade_keeps_history_quiet(runtime):
         db.execute("DROP TABLE attention_acks")
         db.execute("DROP TABLE experiment_attention")
         db.execute("DELETE FROM schema_version WHERE version>=28")
+    before = {r["id"]: r for r in store.rows("SELECT id,revision,updated_at FROM experiments")}
     migrated = Store(store.path)
     try:
         assert migrated.one("SELECT MAX(version) AS version FROM schema_version")["version"] == 28
+        # Saved history is untouched by the migration itself.
+        for row in migrated.rows("SELECT id,revision,updated_at FROM experiments"):
+            assert dict(row) == dict(before[row["id"]])
         assert view(migrated, old) == {"needs_you": None, "unread_report": None, "muted": False}
         assert view(migrated, member)["muted"] is False
         # A live hold is current, not history.
         assert view(migrated, held)["needs_you"]["kind"] == "hold"
-        ready_report(migrated, old)
-        assert view(migrated, old)["unread_report"] == {"version": 3}
-        assert attention.announced(migrated, old) is None  # a silent push baseline
+        # What was active at the upgrade counts as announced: the live hold does not push.
+        assert attention.announced(migrated, old) == []
+        assert attention.announced(migrated, held) == [view(migrated, held)["needs_you"]["id"]]
         assert attention.announced(migrated, seed_saved_contract4(migrated, "Synthetic new brief.")) == []
         assert migrated.rows("PRAGMA foreign_key_check") == []
+        worker = Worker()
+        client = relay_client(config, migrated, tmp_path, worker)
+        await client.publish_relay()
+        # Every live view republished once with `attention`, without looking like new activity.
+        for row in migrated.rows("SELECT id,revision,updated_at FROM experiments"):
+            if row["id"] not in before:
+                continue  # created after the upgrade
+            assert row["revision"] == before[row["id"]]["revision"] + 1
+            assert row["updated_at"] == before[row["id"]]["updated_at"]
+        assert attention.republish(migrated) == []  # only once
+        assert "notify" not in worker.projections[f"experiment:{held}"]["body"]
+        assert "attention" in worker.projections[f"experiment:{old}"]["document"]
+        # A report that arrives after the upgrade pushes.
+        ready_report(migrated, old)
+        assert view(migrated, old)["unread_report"] == {"version": 3}
+        await client.publish_relay()
+        assert worker.projections[f"experiment:{old}"]["body"]["notify"]["body"] == "Report v3 ready"
+        await client.close()
     finally:
         migrated.close()
 
@@ -243,6 +266,35 @@ async def test_push_only_on_entry_into_attention(config, runtime, tmp_path, monk
     send(store, eid, "notifications", muted=False)
     assert await publish() is None
     await client.close()
+
+
+async def test_new_experiment_pushes_what_already_needs_the_owner(config, runtime, tmp_path):
+    store = runtime[0]
+    eid = publication_experiment(store)
+    # The question text carries an executor-local path; the push must not.
+    local = f"{config.state_dir}/experiments/{eid}/split.csv"
+    store.update(
+        eid, pending_request={**QUESTION, "params": {"questions": [{"id": "q", "question": f"Use {local}?"}]}}
+    )
+    worker = Worker()
+    client = relay_client(config, store, tmp_path, worker)
+    await client.publish_relay()
+    notify = worker.projections[f"experiment:{eid}"]["body"]["notify"]
+    assert notify["body"] == "Question: Use <local>/experiments/" + eid + "/split.csv?"
+    assert str(config.state_dir) not in json.dumps(worker.projections[f"experiment:{eid}"]["body"])
+    await client.close()
+
+
+def test_owner_bookkeeping_does_not_move_last_updated(runtime):
+    store = runtime[0]
+    eid = seed_saved_contract4(store, "Synthetic sort brief.")
+    ready_report(store, eid)
+    before = store.one("SELECT revision,updated_at FROM experiments WHERE id=?", (eid,))
+    send(store, eid, "report_seen", version=1)
+    send(store, eid, "notifications", muted=True)
+    after = store.one("SELECT revision,updated_at FROM experiments WHERE id=?", (eid,))
+    assert after["revision"] == before["revision"] + 2  # the view still republishes
+    assert after["updated_at"] == before["updated_at"]
 
 
 def test_project_counts(runtime):

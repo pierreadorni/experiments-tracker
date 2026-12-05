@@ -18,7 +18,8 @@ function worker(existing = []) {
     location: { origin: 'https://private.test' },
     addEventListener: (event, callback) => (listeners[event] = callback),
     registration: {
-      getNotifications: async () => existing,
+      getNotifications: async ({ tag } = {}) =>
+        existing.filter((n) => !tag || !n.tag || n.tag === tag),
       showNotification: async (title, options) => notices.push({ title, ...options }),
     },
     clients: { matchAll: async () => [client], openWindow: async (url) => navigations.push(url) },
@@ -93,4 +94,23 @@ test('a needs-you push flags the app icon; a new report or a quiet redisplay doe
   ]);
   await quiet.push({ experiment_id: id, revision: 3, url: `${link}&focus=failed`, alert: true });
   assert.equal(quiet.badges.length, 0);
+});
+test('Autopilot notices are tagged per project and never compare revisions across projects', async () => {
+  const w = worker([
+    { tag: 'autopilot:first', title: 'First', body: 'Input', data: { revision: 90, url: '/' } },
+  ]);
+  const url = '/?project=second&view=memory';
+  await w.push({
+    experiment_id: '',
+    key: 'autopilot:second',
+    revision: 2,
+    title: 'Second',
+    url,
+    alert: true,
+  });
+  assert.equal(w.notices[0].tag, 'autopilot:second');
+  assert.equal(w.notices[0].title, 'Second');
+  assert.equal(w.notices[0].renotify, true);
+  await w.push({ experiment_id: '', key: 'other:x', revision: 1, url, alert: true });
+  assert.equal(w.notices[1].tag, 'experimenttracker');
 });

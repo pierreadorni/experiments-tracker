@@ -120,7 +120,10 @@ one, a legacy plan review, a failure, an owner-only hold or a refused command),
 `muted`. The `projects` view counts them per project. Owner commands `report_seen`,
 `notifications` and `attention_ack` save these choices on the executor. A push is sent
 only when an item enters attention since the last accepted publication, never for
-progress or a muted experiment; Autopilot member experiments start muted.
+progress or a muted experiment; Autopilot member experiments start muted. A new
+experiment's first publication pushes what already needs the owner; the schema-28 upgrade
+records what was active as announced and republishes every live view once. These owner
+commands republish the view without moving its `updated_at`.
 
 Browser identity and the executor credential are separate. Hosting is
 owner-private. The service worker caches installation assets only, not research

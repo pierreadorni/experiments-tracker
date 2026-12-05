@@ -1,6 +1,6 @@
 # ExperimentTracker
 
-Turn a research brief into Slurm jobs and a working report. A coding agent does the research in your project checkout and asks you questions in an Inbox; ExperimentTracker keeps conversations, compute attempts, metrics, figures and notes so work continues across executor restarts. An optional Autopilot runs a lead experiment that proposes and schedules follow-ups within a budget you set.
+Turn a research brief into Slurm jobs and a working report. A coding agent does the research in your project checkout and asks you questions on the experiment, marked with a red dot that can also reach your phone; ExperimentTracker keeps conversations, compute attempts, metrics, figures and notes so work continues across executor restarts. An optional Autopilot runs a lead experiment that proposes and schedules follow-ups within a budget you set.
 
 This is an early, self-hosted tool for a single researcher with a trusted coding agent and access to a Linux Slurm environment. It was developed on one installation; adapting it to another cluster is part of setup. A local synthetic demo works without Slurm, a ChatGPT login, or hosting credentials.
 

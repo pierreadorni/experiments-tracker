@@ -246,8 +246,8 @@ def evaluate(conn, exp):
     return derive(exp, facts(conn, [exp])[exp["id"]])
 
 
-def project_counts(conn):
-    """``{project_id: {needs_you, unread_reports, autopilot_notices}}`` over live experiments."""
+def live_experiments(conn):
+    """The saved fields attention derives from, for every live experiment."""
     experiments = []
     for row in _rows(
         conn,
@@ -257,6 +257,12 @@ def project_counts(conn):
         for field in ("contract", "pending_request", "plan_review"):
             row[field] = _json(row[field])
         experiments.append(row)
+    return experiments
+
+
+def project_counts(conn):
+    """``{project_id: {needs_you, unread_reports, autopilot_notices}}`` over live experiments."""
+    experiments = live_experiments(conn)
     counts = defaultdict(lambda: {"needs_you": 0, "unread_reports": 0, "autopilot_notices": 0})
     saved = facts(conn, experiments)
     for exp in experiments:
@@ -319,13 +325,49 @@ def acknowledge(db, exp, identity, request_id, now):
 
 
 def announced(conn, eid):
-    """The saved identities, [] for an experiment created after the upgrade, None for a baseline."""
+    """The identities announced at the last accepted publication: [] for an experiment that has
+    announced nothing yet, so its first publication pushes what already needs the owner. None
+    only before the schema has attention."""
     if not _table(conn, "experiment_attention"):
         return None
     rows = _rows(conn, "SELECT announced FROM experiment_attention WHERE experiment_id=?", (eid,))
-    if not rows:
+    if not rows or rows[0]["announced"] is None:
         return []
-    return json.loads(rows[0]["announced"]) if rows[0]["announced"] is not None else None
+    return json.loads(rows[0]["announced"])
+
+
+def baseline(db):
+    """At the upgrade: record every live experiment's active items as already announced, so
+    history stays quiet while anything entering attention afterwards pushes. Return the ids."""
+    experiments = live_experiments(db)
+    saved = facts(db, experiments)
+    for exp in experiments:
+        _, items = derive(exp, saved[exp["id"]])
+        db.execute(
+            "UPDATE experiment_attention SET announced=? WHERE experiment_id=?",
+            (json.dumps(sorted(i["id"] for i in items)), exp["id"]),
+        )
+    return [exp["id"] for exp in experiments]
+
+
+def republish(store):
+    """Once after the upgrade, before a relay cycle: bump each marked live view's revision with
+    an event (without moving ``updated_at``) so the hosted copy gains ``attention``. Return the
+    experiment ids."""
+    if not _table(store, "experiment_attention"):
+        return []
+    with store.tx() as db:
+        marked = [
+            r["experiment_id"]
+            for r in db.execute(
+                "SELECT a.experiment_id FROM experiment_attention a JOIN experiments e ON e.id=a.experiment_id "
+                "WHERE a.republish=1 AND e.deleted_at IS NULL ORDER BY e.created_at"
+            ).fetchall()
+        ]
+        for eid in marked:
+            store.emit(db, eid, "attention_upgraded", touch=False)
+        db.execute("UPDATE experiment_attention SET republish=NULL WHERE republish IS NOT NULL")
+    return marked
 
 
 def save_announced(store, eid, identities, now):
