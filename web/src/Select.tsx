@@ -1,7 +1,17 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 
-type Option = { value: string; label: string; description?: string };
+// `marker` sits after the label (for example an attention count) and must name itself for
+// screen readers; the trigger's `marker` joins its description.
+type Option = { value: string; label: string; description?: string; marker?: ReactNode };
 
 export function Select({
   label,
@@ -12,6 +22,7 @@ export function Select({
   className = '',
   displayValue,
   disabled = false,
+  marker,
 }: {
   label: string;
   value: string;
@@ -21,6 +32,7 @@ export function Select({
   className?: string;
   displayValue?: string;
   disabled?: boolean;
+  marker?: ReactNode;
 }) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -118,7 +130,7 @@ export function Select({
         disabled={disabled || !options.length}
         className="select-trigger"
         aria-label={label}
-        aria-describedby={`${id}-value`}
+        aria-describedby={marker ? `${id}-value ${id}-marker` : `${id}-value`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
@@ -128,6 +140,11 @@ export function Select({
         }}
       >
         <span id={`${id}-value`}>{displayValue ?? options[selected]?.label ?? 'Unavailable'}</span>
+        {marker && (
+          <span id={`${id}-marker`} className="select-marker">
+            {marker}
+          </span>
+        )}
         <ChevronDown size={13} />
       </button>
       {open && (
@@ -153,6 +170,7 @@ export function Select({
                 <strong>{option.label}</strong>
                 {option.description && <small>{option.description}</small>}
               </span>
+              {option.marker && <span className="select-option-marker">{option.marker}</span>}
               {option.value === value && <Check size={14} />}
             </button>
           ))}

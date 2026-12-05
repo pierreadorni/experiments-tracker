@@ -47,7 +47,8 @@ function applySurface(doc: Document, theme: Theme) {
   style.textContent = surface + (theme === 'dark' ? darkSurface : '');
 }
 
-export function Report({ id, theme }: { id: string; theme: Theme }) {
+// `onOpen` runs once the report has loaded, so it is actually on screen (it marks it read).
+export function Report({ id, theme, onOpen }: { id: string; theme: Theme; onOpen?: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const cleanup = useRef<() => void>(() => {});
   const [height, setHeight] = useState(800);
@@ -75,6 +76,7 @@ export function Report({ id, theme }: { id: string; theme: Theme }) {
         observer.observe(doc.body);
         resize();
         cleanup.current = () => observer.disconnect();
+        onOpen?.();
       }}
     />
   );

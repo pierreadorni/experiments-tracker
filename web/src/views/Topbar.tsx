@@ -1,4 +1,6 @@
 import { ChevronRight, Menu, Moon, RefreshCw, Sun } from 'lucide-react';
+import { AttentionDot } from '../AttentionMarks';
+import { plural } from '../attention';
 import type { ViewProps } from './props';
 
 export function Topbar(
@@ -6,6 +8,7 @@ export function Topbar(
     ViewProps,
     | 'changePreference'
     | 'currentProject'
+    | 'elsewhere'
     | 'exp'
     | 'page'
     | 'projectId'
@@ -18,6 +21,7 @@ export function Topbar(
   const {
     changePreference,
     currentProject,
+    elsewhere,
     exp,
     page,
     projectId,
@@ -34,19 +38,23 @@ export function Topbar(
         onClick={() => setNavOpen(true)}
       >
         <Menu size={20} />
+        {elsewhere > 0 && (
+          <AttentionDot
+            tone="needs"
+            label={`${plural(elsewhere, 'item needs', 'items need')} you elsewhere`}
+          />
+        )}
       </button>
       <div className="breadcrumb">
         <span>{currentProject?.name || projectId}</span> <ChevronRight size={14} />
         <strong>
           {exp
             ? 'Experiment'
-            : page === 'inbox'
-              ? 'Inbox'
-              : page === 'settings'
-                ? 'Executor & quota'
-                : page === 'memory'
-                  ? 'Project knowledge'
-                  : 'Experiments'}
+            : page === 'settings'
+              ? 'Executor & quota'
+              : page === 'memory'
+                ? 'Project knowledge'
+                : 'Experiments'}
         </strong>
       </div>
       <div className="topbar-right">

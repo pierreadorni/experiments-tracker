@@ -7,7 +7,8 @@ const id = '11a87d3b-7016-4f4f-9a27-6d2d54d43dad';
 function worker(existing = []) {
   const listeners = {},
     notices = [],
-    navigations = [];
+    navigations = [],
+    badges = [];
   const client = {
     url: 'https://private.test/',
     navigate: async (url) => navigations.push(url),
@@ -21,6 +22,7 @@ function worker(existing = []) {
       showNotification: async (title, options) => notices.push({ title, ...options }),
     },
     clients: { matchAll: async () => [client], openWindow: async (url) => navigations.push(url) },
+    navigator: { setAppBadge: async (...count) => badges.push(count) },
   };
   vm.runInNewContext(code, { self, URL, caches: {} });
   async function push(data) {
@@ -38,7 +40,7 @@ function worker(existing = []) {
     await pending;
     return closed;
   }
-  return { push, click, notices, navigations };
+  return { push, click, notices, navigations, badges };
 }
 test('one experiment tag carries quiet stage changes and explicit alerts without private fetches', async () => {
   const w = worker();
@@ -76,4 +78,19 @@ test('notification click reuses an app window and refuses external navigation', 
   assert.equal(w.navigations.length, 1);
   await w.push({ url: 'https://evil.test/' });
   assert.equal(w.notices[0].data.url, '/');
+});
+test('a needs-you push flags the app icon; a new report or a quiet redisplay does not', async () => {
+  const w = worker();
+  const link = `/?project=demo&experiment=${id}`;
+  await w.push({ experiment_id: id, revision: 1, url: `${link}&report=2`, alert: true });
+  assert.equal(w.badges.length, 0);
+  await w.push({ experiment_id: id, revision: 2, url: `${link}&focus=question`, alert: true });
+  // No count: the open app replaces the flag with the exact needs-you count.
+  assert.deepEqual(w.badges, [[]]);
+  assert.equal(w.notices[1].tag, `experiment:${id}`);
+  const quiet = worker([
+    { title: 'Newer', body: 'Report v3 ready', data: { revision: 9, url: link } },
+  ]);
+  await quiet.push({ experiment_id: id, revision: 3, url: `${link}&focus=failed`, alert: true });
+  assert.equal(quiet.badges.length, 0);
 });

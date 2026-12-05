@@ -22,6 +22,7 @@ self.addEventListener('fetch', event => {
 });
 
 // Push payloads contain display text and an authenticated deep link, never credentials.
+// One tag per experiment, so a newer notice about it replaces the older one.
 self.addEventListener('push', event => {
   event.waitUntil((async () => {
     let data;
@@ -50,8 +51,13 @@ self.addEventListener('push', event => {
       renotify: alert, silent: !alert,
       timestamp: typeof data?.timestamp === 'number' ? data.timestamp : Date.now(),
       data: { url, revision, experiment_id: id },
-      actions: [{ action: 'open', title: 'Open experiment' }],
+      actions: [{ action: 'open', title: id ? 'Open experiment' : 'Open' }],
     });
+    // Something needs the owner: flag the app icon. The open app replaces the flag with the
+    // exact needs-you count and closes notifications that no longer apply.
+    if (alert && new URL(url, self.location.origin).searchParams.has('focus')) {
+      try { await self.navigator?.setAppBadge?.(); } catch { /* Badging is optional. */ }
+    }
   })());
 });
 self.addEventListener('notificationclick', event => {

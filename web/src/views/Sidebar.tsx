@@ -1,8 +1,10 @@
 import { ExecutorUpdate } from '../ExecutorUpdate';
-import { forgetNotificationDevice } from '../FollowExperiment';
+import { forgetNotificationDevice } from '../NotifyDevice';
+import { AttentionDot } from '../AttentionMarks';
+import { plural } from '../attention';
 import { Select } from '../Select';
 import { api } from '../api';
-import { Beaker, FileText, Inbox, Plus, Settings2, X } from 'lucide-react';
+import { Beaker, FileText, Plus, Settings2, X } from 'lucide-react';
 import type { ViewProps } from './props';
 
 export function Sidebar(
@@ -11,15 +13,16 @@ export function Sidebar(
     | 'act'
     | 'appearance'
     | 'busy'
+    | 'counts'
     | 'executorOnline'
     | 'experiments'
     | 'mobileNavigation'
     | 'navOpen'
     | 'navRef'
+    | 'otherProjectNeedsYou'
     | 'page'
     | 'projectId'
     | 'projectOptions'
-    | 'scopedInbox'
     | 'setAuth'
     | 'setCreating'
     | 'setCreatingProject'
@@ -35,15 +38,16 @@ export function Sidebar(
     act,
     appearance,
     busy,
+    counts,
     executorOnline,
     experiments,
     mobileNavigation,
     navOpen,
     navRef,
+    otherProjectNeedsYou,
     page,
     projectId,
     projectOptions,
-    scopedInbox,
     setAuth,
     setCreating,
     setCreatingProject,
@@ -54,6 +58,7 @@ export function Sidebar(
     setSelected,
     status,
   } = props;
+  const here = counts.get(projectId);
   return (
     <>
       {navOpen && (
@@ -106,6 +111,11 @@ export function Sidebar(
               setNavOpen(false);
             }}
             disabled={busy}
+            marker={
+              otherProjectNeedsYou ? (
+                <AttentionDot tone="needs" label="Another project needs you" />
+              ) : undefined
+            }
           />
         </div>
         <button
@@ -126,17 +136,11 @@ export function Sidebar(
             }}
           >
             <Beaker size={19} />
-            Experiments<span>{experiments.length}</span>
-          </button>
-          <button
-            className={page === 'inbox' ? 'nav-item selected' : 'nav-item'}
-            onClick={() => {
-              setPage('inbox');
-              setSelected(null);
-            }}
-          >
-            <Inbox size={19} />
-            Inbox{scopedInbox.length > 0 && <span>{scopedInbox.length}</span>}
+            Experiments
+            {Boolean(here?.needsYou) && (
+              <AttentionDot tone="needs" label={plural(here!.needsYou, 'needs you', 'need you')} />
+            )}
+            <span>{experiments.length}</span>
           </button>
           <button
             className={page === 'memory' ? 'nav-item selected' : 'nav-item'}
@@ -147,6 +151,7 @@ export function Sidebar(
           >
             <FileText size={19} />
             Project knowledge
+            {Boolean(here?.autopilot) && <AttentionDot tone="needs" label="Autopilot needs you" />}
           </button>
           <button
             className={page === 'settings' ? 'nav-item selected' : 'nav-item'}

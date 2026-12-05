@@ -1,6 +1,8 @@
 import { useRef } from 'react';
 import { ArrowRight, Beaker, Check, ChevronRight, Plus, Search, X } from 'lucide-react';
 import { Badge } from '../Badge';
+import { AttentionDot } from '../AttentionMarks';
+import { attentionOf, attentionReason, plural } from '../attention';
 import { Select } from '../Select';
 import { date, experimentTitle, terminal } from '../format';
 import { leadRunId } from '../lead';
@@ -9,7 +11,7 @@ import { usePendingCommands } from '../relay';
 import type { Experiment } from '../types';
 import type { ViewProps } from './props';
 
-const filters = ['All', 'Active', 'Complete', 'Attention', 'Cancelled'] as const;
+const filters = ['All', 'Active', 'Complete', 'Needs you', 'New report', 'Cancelled'] as const;
 const sorts = ['Newest first', 'Oldest first', 'Last updated', 'Title (A–Z)'] as const;
 export type ExperimentFilter = (typeof filters)[number];
 export type ExperimentSort = (typeof sorts)[number];
@@ -36,19 +38,10 @@ function matchesStatus(row: Row, filter: ExperimentFilter) {
       return experiment.phase === 'complete';
     case 'Cancelled':
       return experiment.phase === 'cancelled';
-    case 'Attention':
-      return (
-        experiment.phase === 'failed' ||
-        experiment.plan_review?.state === 'awaiting_review' ||
-        [
-          'needs_attention',
-          'agent_dispatch_uncertain',
-          'submission_uncertain',
-          'agent_unavailable',
-          'agent_session_unavailable',
-          'cancellation_unconfirmed',
-        ].includes(experiment.hold_reason || '')
-      );
+    case 'Needs you':
+      return Boolean(attentionOf(experiment)?.needs_you);
+    case 'New report':
+      return Boolean(attentionOf(experiment)?.unread_report);
   }
 }
 
@@ -131,6 +124,20 @@ export function ExperimentList({
     .filter((row) => matchesStatus(row, filter) && matchesSearch(row, terms))
     .sort((a, b) => compareRows(a, b, sort));
   const resultCount = isFiltered ? `${visible.length} of ${rows.length}` : rows.length;
+  const needsYou = experiments.filter((e) => attentionOf(e)?.needs_you).length;
+  const newReports = experiments.filter((e) => attentionOf(e)?.unread_report).length;
+  // Tapping a count filters the list; it never changes the chosen order.
+  const strip = (value: ExperimentFilter, label: string) => (
+    <button
+      type="button"
+      className={`attention-filter ${value === 'Needs you' ? 'needs' : 'unread'}`}
+      aria-pressed={filter === value}
+      onClick={() => setFilter(filter === value ? 'All' : value)}
+    >
+      <span className={`attention-dot ${value === 'Needs you' ? 'needs' : 'unread'}`} />
+      {label}
+    </button>
+  );
 
   function clearSearch() {
     setSearch('');
@@ -146,6 +153,13 @@ export function ExperimentList({
           New experiment
         </button>
       </div>
+      {(needsYou > 0 || newReports > 0) && (
+        <div className="attention-strip" role="group" aria-label="Waiting for you">
+          {needsYou > 0 && strip('Needs you', plural(needsYou, 'needs you', 'need you'))}
+          {needsYou > 0 && newReports > 0 && <span aria-hidden="true">·</span>}
+          {newReports > 0 && strip('New report', plural(newReports, 'new report', 'new reports'))}
+        </div>
+      )}
       <div className="experiment-controls">
         <div className="experiment-control experiment-search">
           <label htmlFor="experiment-search">Search</label>
@@ -203,14 +217,41 @@ export function ExperimentList({
         )}
       </div>
       <div className="experiment-list">
-        {visible.map(({ id, title, experiment: e, createdAt, updatedAt }) =>
-          e ? (
+        {visible.map(({ id, title, experiment: e, createdAt, updatedAt }) => {
+          if (!e)
+            return (
+              <div className="experiment-row" key={`pending:${id}`}>
+                <span className="experiment-icon">
+                  <Beaker size={20} />
+                </span>
+                <div className="row-description">
+                  <strong>{title}</strong>
+                  <small>
+                    {waiting} · {date(createdAt)}
+                  </small>
+                </div>
+              </div>
+            );
+          const attention = attentionOf(e);
+          const reason = attentionReason(attention);
+          return (
             <button className="experiment-row" key={`experiment:${id}`} onClick={() => choose(id)}>
               <span className={`experiment-icon ${e.phase === 'complete' ? 'complete-icon' : ''}`}>
                 {e.phase === 'complete' ? <Check size={20} /> : <Beaker size={20} />}
+                {attention?.needs_you ? (
+                  <AttentionDot tone="needs" label="Needs you." />
+                ) : attention?.unread_report ? (
+                  <AttentionDot tone="unread" label="New report." />
+                ) : null}
               </span>
               <div className="row-description">
-                <strong>{title}</strong>
+                <strong className={attention?.unread_report ? 'unread' : undefined}>{title}</strong>
+                {reason && (
+                  <span className={`row-reason ${reason.tone}`}>
+                    <b>{reason.label}</b>
+                    {reason.text && <> {reason.text}</>}
+                  </span>
+                )}
                 {e.phase === 'complete' && e.analysis?.summary && (
                   <span className="row-finding">{e.analysis.summary}</span>
                 )}
@@ -233,20 +274,8 @@ export function ExperimentList({
               </div>
               <ChevronRight size={18} />
             </button>
-          ) : (
-            <div className="experiment-row" key={`pending:${id}`}>
-              <span className="experiment-icon">
-                <Beaker size={20} />
-              </span>
-              <div className="row-description">
-                <strong>{title}</strong>
-                <small>
-                  {waiting} · {date(createdAt)}
-                </small>
-              </div>
-            </div>
-          ),
-        )}
+          );
+        })}
         {rows.length > 0 && visible.length === 0 && (
           <div className="empty">
             <Search size={36} />

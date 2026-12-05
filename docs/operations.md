@@ -130,7 +130,8 @@ lead experiment. Pause holds the lead and member turns while jobs and publicatio
 continue; Resume recomputes the calendar without catching up missed turns; Stop
 ends automatic dispatch and keeps results. Member questions go to the lead for an
 answer. The lead can also approve a member's exact objective within the run's
-authority. The lead's questions for the researcher arrive in the Inbox.
+authority. The lead's questions for the researcher appear in Project knowledge, marked
+with a red dot in the navigation.
 Installing the software activates no project.
 
 ## Browser and phone
@@ -138,6 +139,13 @@ Installing the software activates no project.
 Use loopback directly or an SSH tunnel. Hosted access is private HTTPS with
 separate browser and executor authentication. On a phone, open your private URL,
 sign in, then Add to Home Screen. The PWA caches no research data.
+
+A red dot marks an experiment that needs you (a question, an approval, a stop or a
+refused command) and an accent dot an unread report; the tab title and installed app
+badge count what needs you. Turn on **Executor & quota → Notifications → Notify this
+device** to get a push on that device whenever an experiment enters that state; mute an
+experiment from its page to silence its pushes on every device (its dots still show).
+Acknowledge a stop or refusal to clear its dot; questions clear only when answered.
 
 ## Development checks
 

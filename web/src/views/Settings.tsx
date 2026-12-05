@@ -1,4 +1,5 @@
 import { ExecutorUpdate } from '../ExecutorUpdate';
+import { NotifyDevice } from '../NotifyDevice';
 import { api } from '../api';
 import { send } from '../relay';
 import { age } from '../format';
@@ -15,7 +16,7 @@ export function Settings(
       <div className="page-heading">
         <div>
           <h1>Executor & quota</h1>
-          <p>Compute and agent usage have separate controls.</p>
+          <p>Compute, agent usage and notifications have separate controls.</p>
         </div>
       </div>
       <ExecutorUpdate />
@@ -52,6 +53,10 @@ export function Settings(
             }}
             onRefresh={reload}
           />
+        </section>
+        <section className="panel" aria-labelledby="notifications-heading">
+          <h2 id="notifications-heading">Notifications</h2>
+          <NotifyDevice />
         </section>
       </div>
     </>

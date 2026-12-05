@@ -7,7 +7,6 @@ import { Topbar } from './views/Topbar';
 import { KnowledgePage } from './views/KnowledgePage';
 import { ExperimentList, type ExperimentFilter, type ExperimentSort } from './views/ExperimentList';
 import { ExperimentDetail } from './views/ExperimentDetail';
-import { InboxPage } from './views/InboxPage';
 import { Settings } from './views/Settings';
 import { NewExperiment } from './views/NewExperiment';
 import type { Page } from './views/props';
@@ -24,8 +23,18 @@ import {
   usePendingCommands,
   withPending,
 } from './relay';
+import {
+  deepLink,
+  documentTitle,
+  needsYouElsewhere,
+  projectCounts,
+  totalNeedsYou,
+  withPendingAttention,
+} from './attention';
+import { ProjectMarks } from './AttentionMarks';
+import { syncDeviceNotifications } from './NotifyDevice';
 import { contractFourCreateIssue, contractFourForProject } from './createContract.mjs';
-import type { Experiment, InboxEntry, Status } from './types';
+import type { Experiment, Project, Status } from './types';
 import { registerWorkspaceTools } from './webmcp';
 import { currentReport, availableReports } from './reports';
 import { Select } from './Select';
@@ -60,18 +69,26 @@ export function App() {
       new URLSearchParams(location.search).get('project') || readLastProject() || 'test-project',
   );
   const pendingCommands = usePendingCommands();
+  // Every project's experiments, with reports this page opened already counted as read.
+  const attended = useMemo(
+    () => withPendingAttention(allExperiments, pendingCommands),
+    [allExperiments, pendingCommands],
+  );
   const experiments = useMemo(
     () =>
       withPending(
-        allExperiments.filter((e) => (e.project_id || 'test-project') === projectId),
+        attended.filter((e) => (e.project_id || 'test-project') === projectId),
         pendingCommands,
       ),
-    [allExperiments, projectId, pendingCommands],
+    [attended, projectId, pendingCommands],
   );
   const [status, setStatus] = useState<Status | null>(null);
-  const [inbox, setInbox] = useState<InboxEntry[]>([]);
+  // The `projects` view carries each project's unresolved Autopilot notices.
+  const [projectViews, setProjectViews] = useState<Project[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const notificationLink = useRef(new URLSearchParams(location.search).get('experiment'));
+  // A push deep link: the experiment, and the item to focus or the report version to open.
+  const notificationLink = useRef(deepLink(location.search));
+  const [focusAttention, setFocusAttention] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(() =>
     new URLSearchParams(location.search).get('view') === 'memory' ? 'memory' : 'experiments',
   );
@@ -207,15 +224,16 @@ export function App() {
     if (fetching.current) return;
     fetching.current = true;
     try {
-      const [list, stat, entries] = await Promise.all([
+      const [list, stat, catalog] = await Promise.all([
         listProjections<Experiment>('experiment:'),
         loadStatus(),
-        getProjection<{ entries: InboxEntry[] }>('inbox'),
+        // Attention counts are optional: an older executor does not publish them.
+        getProjection<{ projects: Project[] }>('projects').catch(() => null),
         refreshPending(),
       ]);
       setExperiments(list.map((p) => p.document));
       setStatus(stat);
-      setInbox(entries.document.entries);
+      setProjectViews(catalog?.document.projects || []);
       setAuth(true);
       setOffline(false);
     } catch (e) {
@@ -260,8 +278,9 @@ export function App() {
   const stageExecutionAvailable =
     exp?.contract.execution_contract === 3 && !status?.execution_contract_3_archived;
   useEffect(() => {
-    if (!notificationLink.current || auth !== true) return;
-    const target = allExperiments.find((e) => e.id === notificationLink.current);
+    const link = notificationLink.current;
+    if (!link.experiment || auth !== true) return;
+    const target = allExperiments.find((e) => e.id === link.experiment);
     if (!target) return;
     const project = target.project_id || 'test-project';
     if (project !== projectId) {
@@ -270,8 +289,18 @@ export function App() {
     }
     setSelected(target.id);
     setPage('experiments');
-    setTab(target.phase === 'complete' ? 'Report' : 'Progress');
-    notificationLink.current = null;
+    const report = link.report
+      ? availableReports(target).find((r) => r.version === link.report)
+      : undefined;
+    setReportChoice(report?.id || null);
+    setTab(report || (!link.focus && target.phase === 'complete') ? 'Report' : 'Progress');
+    setFocusAttention(link.focus);
+    notificationLink.current = { experiment: null, focus: null, report: null };
+    // A reload keeps the experiment open but does not repeat the focus or report jump.
+    const url = new URL(location.href);
+    url.searchParams.delete('focus');
+    url.searchParams.delete('report');
+    history.replaceState(null, '', url);
   }, [allExperiments, auth, projectId]);
   useEffect(() => {
     if (!status) return;
@@ -299,8 +328,9 @@ export function App() {
   useEffect(
     () =>
       onRejection((receipt) => {
-        // Conversation messages and deletions report their own refusal.
-        if (receipt.kind !== 'discuss' && receipt.kind !== 'delete')
+        // Conversation messages and deletions report their own refusal; a refused report
+        // receipt only leaves the report marked unread.
+        if (!['discuss', 'delete', 'report_seen'].includes(receipt.kind))
           setError(receipt.error || `The executor refused the ${receipt.kind} command.`);
       }),
     [],
@@ -318,11 +348,17 @@ export function App() {
       ? 'Contract 4 is enabled for this project, but the gateway has not recently observed an executor advertising contract-4 create support. Refresh status or ask the administrator to update the executor; no contract-3 fallback will be used.'
       : contractFourCreateIssue(status, projectId, workspaceMode, referenceId)
     : null;
+  const counts = useMemo(() => projectCounts(attended, projectViews), [attended, projectViews]);
+  const needsYou = totalNeedsYou(counts);
+  const otherProjectNeedsYou = [...counts].some(
+    ([id, c]) => id !== projectId && c.needsYou + c.autopilot > 0,
+  );
   const projectOptions = [
     ...projects.map((p) => ({
       value: p.id,
       label: p.name,
       description: p.available ? undefined : 'Folder unavailable',
+      marker: <ProjectMarks counts={counts.get(p.id)} />,
     })),
     { value: '__new_project', label: 'New project…' },
     ...(currentProject ? [{ value: '__project_settings', label: 'Project settings…' }] : []),
@@ -336,9 +372,45 @@ export function App() {
         ]
       : []),
   ];
-  const scopedInbox = inbox.filter(
-    (entry) =>
-      entry.project_id === projectId || experiments.some((e) => e.id === entry.experiment_id),
+  const elsewhere = needsYouElsewhere(counts, { projectId, page, experiment: exp });
+  // What waits, by identity: the device's notifications and badge follow it.
+  const waiting = JSON.stringify(
+    attended.map((e) => [e.id, e.attention?.needs_you?.id, e.attention?.unread_report?.version]),
+  ).concat(JSON.stringify([...counts]));
+  useEffect(() => {
+    document.title = documentTitle(needsYou);
+  }, [needsYou]);
+  const latest = useRef({ attended, counts, needsYou });
+  latest.current = { attended, counts, needsYou };
+  useEffect(() => {
+    if (auth !== true) return;
+    const sync = () => {
+      if (document.visibilityState !== 'visible') return;
+      const { attended, counts, needsYou } = latest.current;
+      void syncDeviceNotifications(attended, counts, needsYou);
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, [auth, waiting]);
+  // Opening a report marks it read: at once on this page, on other devices once saved.
+  const reportsMarked = useRef(new Set<string>());
+  const markReportSeen = useCallback(
+    async (target: Experiment, version: number) => {
+      const unread = target.attention?.unread_report;
+      const key = `${target.id}:${version}`;
+      if (!unread || version < unread.version || reportsMarked.current.has(key)) return;
+      reportsMarked.current.add(key);
+      try {
+        const receipt = await send('report_seen', experimentKey(target.id), { version });
+        if (receipt.state === 'applied') await reload();
+      } catch {
+        // The report stays unread; opening it again retries.
+      } finally {
+        reportsMarked.current.delete(key);
+      }
+    },
+    [reload],
   );
   const report = exp ? currentReport(exp, reportChoice) : undefined;
   const reportOptions = exp ? availableReports(exp) : [];
@@ -377,7 +449,8 @@ export function App() {
         page={page}
         projectId={projectId}
         projectOptions={projectOptions}
-        scopedInbox={scopedInbox}
+        counts={counts}
+        otherProjectNeedsYou={otherProjectNeedsYou}
         setAuth={setAuth}
         setCreating={setCreating}
         setCreatingProject={setCreatingProject}
@@ -392,6 +465,7 @@ export function App() {
         <Topbar
           changePreference={changePreference}
           currentProject={currentProject}
+          elsewhere={elsewhere}
           exp={exp}
           page={page}
           projectId={projectId}
@@ -464,6 +538,8 @@ export function App() {
               error={error}
               exp={exp}
               experiments={experiments}
+              focusAttention={focusAttention}
+              markReportSeen={markReportSeen}
               note={note}
               reload={reload}
               report={report}
@@ -473,6 +549,7 @@ export function App() {
               setConversationOpen={setConversationOpen}
               setDeleteTarget={setDeleteTarget}
               setError={setError}
+              setFocusAttention={setFocusAttention}
               setNote={setNote}
               setReportChoice={setReportChoice}
               setSelected={setSelected}
@@ -484,14 +561,6 @@ export function App() {
             />
           )}
 
-          {page === 'inbox' && (
-            <InboxPage
-              choose={choose}
-              scopedInbox={scopedInbox}
-              setPage={setPage}
-              setSelected={setSelected}
-            />
-          )}
           {page === 'settings' && (
             <Settings
               act={act}

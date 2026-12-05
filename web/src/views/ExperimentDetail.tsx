@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge } from '../Badge';
 import { Conversation } from '../Conversation';
 import { Description } from '../Description';
 import { ExperimentActions } from '../ExperimentActions';
-import { FollowExperiment } from '../FollowExperiment';
+import { MuteExperiment, NeedsYouNotice } from '../ExperimentAttention';
+import { AttentionDot } from '../AttentionMarks';
 import { BranchIntegration } from '../Integration';
 import { StageTimeline } from '../Progress';
 import { Protocol } from '../Protocol';
@@ -48,6 +49,8 @@ export function ExperimentDetail(
     | 'deleting'
     | 'error'
     | 'experiments'
+    | 'focusAttention'
+    | 'markReportSeen'
     | 'note'
     | 'reload'
     | 'report'
@@ -57,6 +60,7 @@ export function ExperimentDetail(
     | 'setConversationOpen'
     | 'setDeleteTarget'
     | 'setError'
+    | 'setFocusAttention'
     | 'setNote'
     | 'setReportChoice'
     | 'setSelected'
@@ -78,6 +82,8 @@ export function ExperimentDetail(
     error,
     exp,
     experiments,
+    focusAttention,
+    markReportSeen,
     note,
     reload,
     report,
@@ -87,6 +93,7 @@ export function ExperimentDetail(
     setConversationOpen,
     setDeleteTarget,
     setError,
+    setFocusAttention,
     setNote,
     setReportChoice,
     setSelected,
@@ -117,6 +124,24 @@ export function ExperimentDetail(
     !pendingRequest.answer &&
     !answerPending &&
     !orchestratorRequest;
+  const attention = exp.attention;
+  const holdNeedsYou = attention?.needs_you?.kind === 'hold';
+  const reportVersion = reportOptions.find((r) => r.id === report?.id)?.version;
+  // A push deep link asked for the item that needs the owner: bring it into view once.
+  useEffect(() => {
+    if (!focusAttention) return;
+    const target = document.querySelector<HTMLElement>('[data-attention-target]');
+    if (target) {
+      const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
+      target.focus({ preventScroll: true });
+    }
+    setFocusAttention(null);
+  }, [focusAttention, exp.id, setFocusAttention]);
+  // Owner attention commands show their own pending state where they were made.
+  const waitingCommands = (exp.pending_commands || []).filter(
+    (c) => !['report_seen', 'notifications', 'attention_ack'].includes(c.kind),
+  );
   const closeTitleEditor = () => {
     setTitleDraft(null);
     actionsTrigger.current?.focus();
@@ -258,7 +283,7 @@ export function ExperimentDetail(
         {experimentTitle(exp) !== exp.brief && (
           <Description key={`description:${exp.id}`} text={exp.brief} />
         )}
-        <FollowExperiment key={`follow:${exp.id}`} id={exp.id} />
+        <MuteExperiment key={`mute:${exp.id}`} exp={exp} act={act} busy={busy} />
       </div>
       {exp.reference_experiment_id && (
         <p className="reference-link">
@@ -290,12 +315,12 @@ export function ExperimentDetail(
             </button>
           </p>
         ))}
-      {Boolean(exp.pending_commands?.length) && (
+      {Boolean(waitingCommands.length) && (
         <section className="notice warning" role="status">
           <strong>Waiting for executor</strong>
           <span>
-            {exp
-              .pending_commands!.map((c) =>
+            {waitingCommands
+              .map((c) =>
                 c.action
                   ? pretty(c.action)
                   : c.kind === 'edit_title'
@@ -327,7 +352,8 @@ export function ExperimentDetail(
           </span>
         </section>
       )}
-      {exp.hold_reason && (
+      <NeedsYouNotice exp={exp} act={act} busy={busy} />
+      {exp.hold_reason && !holdNeedsYou && (
         <div className="notice warning" role="status">
           <strong>{holdTitle(exp.hold_reason)}</strong>
           <span>{exp.error || holdExplanation(exp.hold_reason)}</span>
@@ -372,6 +398,8 @@ export function ExperimentDetail(
             <section
               className={`panel decision ${needsYou ? 'needs-you' : ''}`}
               aria-labelledby="pending-request-heading"
+              data-attention-target={needsYou ? '' : undefined}
+              tabIndex={needsYou ? -1 : undefined}
             >
               <h2 id="pending-request-heading">
                 {pendingRequest.expired
@@ -538,6 +566,9 @@ export function ExperimentDetail(
                 >
                   {t}
                   {t === 'Notes' && exp.notes.length > 0 && <span>{exp.notes.length}</span>}
+                  {t === 'Report' && attention?.unread_report && (
+                    <AttentionDot tone="unread" label="New report" />
+                  )}
                 </button>
               ))}
               <Select
@@ -731,6 +762,9 @@ export function ExperimentDetail(
                         href={`/api/blobs/${report.id}`}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={() => {
+                          if (reportVersion) void markReportSeen(exp, reportVersion);
+                        }}
                       >
                         Open report <ArrowRight size={16} />
                       </a>
@@ -743,7 +777,13 @@ export function ExperimentDetail(
                           {r.state === 'failed' ? r.error : pretty(r.state)}
                         </p>
                       ))}
-                    <Report id={report.id} theme={theme} />
+                    <Report
+                      id={report.id}
+                      theme={theme}
+                      onOpen={() => {
+                        if (reportVersion) void markReportSeen(exp, reportVersion);
+                      }}
+                    />
                   </>
                 ) : (
                   <div className="empty">

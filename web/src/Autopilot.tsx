@@ -758,7 +758,7 @@ export function Autopilot({
           )}
           {run.hold_reason === 'autopilot_researcher_input' && attention.length === 0 && (
             <p className="notice warning">
-              Waiting for your reply. The pending question is in this project's Inbox.
+              Waiting for your reply. The question appears here once the executor publishes it.
             </p>
           )}
           {attention.length > 0 && (

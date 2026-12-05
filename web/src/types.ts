@@ -339,11 +339,3 @@ export type Status = {
   auth_mode?: 'sites' | 'token';
   gateway_configured?: boolean;
 };
-export type InboxEntry = {
-  project_id?: string;
-  id: string;
-  experiment_id: string;
-  kind: string;
-  text: string;
-  created_at: number;
-};
