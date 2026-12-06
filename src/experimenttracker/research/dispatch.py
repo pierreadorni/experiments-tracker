@@ -100,9 +100,16 @@ class ResearchDispatch:
         return experiment
 
     def _live(self, eid):
-        """The saved live experiment that is not paused, or None."""
+        """The saved live experiment that is not paused or held by Autopilot, or None.
+
+        A held Autopilot member (deferred, paused or out of scope) would only have its
+        turn interrupted at once, and that requested interruption queues a follow-up,
+        so starting it would loop. Its saved row waits until the hold lifts.
+        """
         experiment = self._experiment(eid)
         if experiment is None or experiment["pause_agent"]:
+            return None
+        if self.workflow.research.service.authority(eid, PHASE, PHASE):
             return None
         return experiment
 

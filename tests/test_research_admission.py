@@ -207,3 +207,62 @@ def test_admission_accepts_active_dependencies_on_the_same_route_only(runtime):
     with pytest.raises(ValueError, match="different execution route"):
         preflight(workflow, eid, action, request)
     assert scheduler.submissions == agent.calls == 0
+
+
+async def test_a_held_autopilot_member_offers_no_research_turn(runtime, monkeypatch):
+    # A deferred member's live turn is interrupted, and that requested interruption
+    # queues a follow-up; dispatch must hold that row instead of looping on it.
+    from helpers import seed_saved_contract4
+
+    from experimenttracker.research.session import first_turn
+
+    store, _, _, workflow = runtime
+    eid = seed_saved_contract4(store, "Synthetic deferred member")
+    action = first_turn(store, eid)
+    assert action["state"] == "pending"
+    lead_ready(store)
+    service = workflow.research.service
+    now = 1_000_000
+    monkeypatch.setattr("experimenttracker.clock.now", lambda: now)
+    policy = AutopilotPolicy(
+        subject="Research",
+        scope="Human-approved CPU",
+        publication_goal="Review",
+        venue="Test",
+        start_at=now,
+        handoff_at=now + 1_000_000,
+        submission_at=now + 2_000_000,
+        weekly_gpu_hours=10,
+        anchor_at=now,
+    )
+    service.command(
+        "test-project",
+        {
+            "request_id": str(uuid4()),
+            "kind": "configure",
+            "expected_revision": 0,
+            "policy": policy.model_dump(),
+        },
+    )
+    run = service.run("test-project")
+    service.command(
+        "test-project", {"request_id": str(uuid4()), "kind": "activate", "expected_revision": run["revision"]}
+    )
+    with store.tx() as db:
+        db.execute(
+            "INSERT INTO autopilot_members VALUES(?,?,?,'question','control','test',0,1,1,'later','[]',?)",
+            (eid, run["id"], "test-project", now),
+        )
+    dispatch = workflow.research_dispatch
+    offered = []
+    monkeypatch.setattr(
+        workflow, "propose_agent", lambda *args, **kwargs: offered.append(kwargs["row"]["id"])
+    )
+    assert dispatch._live(eid) is None
+    await dispatch.advance()
+    assert offered == []
+    # Once the Strategist lifts the deferral, the same saved row is offered.
+    with store.tx() as db:
+        db.execute("UPDATE autopilot_members SET deferred=0 WHERE experiment_id=?", (eid,))
+    await dispatch.advance()
+    assert offered == [action["id"]]
