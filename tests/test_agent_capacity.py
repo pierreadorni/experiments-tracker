@@ -387,3 +387,35 @@ async def test_a_failed_slot_task_surfaces_once_and_frees_its_slot(runtime):
     assert slot.agent_task is None and slot.active_action is None
     await wf.step_control_after_observe(wf.last_agent_start)
     await wf.close()
+
+
+async def test_an_uncertain_title_turn_of_an_ended_experiment_is_read_back(runtime):
+    store, scheduler, _, old = runtime
+    old.config.codex.max_sessions = 2
+
+    class Readable(GatedAgent):
+        async def read_thread(self, thread_id):
+            return [{"id": "title-turn", "status": "completed", "prompt_sha256": None}]
+
+    wf = Workflow(old.config, store, scheduler, Readable())
+    wf.agent_ready = True
+    wf.agent.results[("title-thread", "title-turn")] = {"title": "Saved synthetic title"}
+    eid = create(store)
+    title = insert_action(
+        store, eid, "uncertain", phase="summarize_title", thread="title-thread", turn="title-turn"
+    )
+    with store.tx() as db:
+        # The live title intent saves no prompt hash; its exact turn identity suffices.
+        store.emit(db, eid, "agent_dispatch_intent", {"action_id": title["id"], "thread_id": "title-thread"})
+    store.update(
+        eid, phase="complete", hold_reason="agent_dispatch_uncertain", error="saved turn is inProgress"
+    )
+    wf.agent_pool.reconstruct()
+    assert wf.agent_pool.turn_capacity() == 1
+    await wf.resolver.resolve()
+    assert store.one("SELECT state FROM agent_actions WHERE id=?", (title["id"],))["state"] == "completed"
+    assert store.experiment(eid)["hold_reason"] is None
+    # The settled title no longer holds a configured turn.
+    assert wf.agent_pool.lookup("agent_actions", title["id"]) is None
+    assert wf.agent_pool.turn_capacity() == 2
+    await wf.close()

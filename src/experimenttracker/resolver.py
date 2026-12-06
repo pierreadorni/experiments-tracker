@@ -231,8 +231,11 @@ class TurnResolver:
         store = self.workflow.store
         exp = store.experiment(action["experiment_id"])
         integration = action["phase"].startswith("integration:")
+        # A title turn only names its experiment, so it is read back even after the
+        # experiment ends; left unknown it would hold a configured turn for good.
+        titled = action["phase"] in ("title", "summarize_title")
         if legacy_archive.execution_frozen(exp) or (
-            exp["phase"] in ("complete", "failed", "cancelled") and not integration
+            exp["phase"] in ("complete", "failed", "cancelled") and not (integration or titled)
         ):
             return
         now = clock.now()
@@ -246,7 +249,8 @@ class TurnResolver:
         try:
             if not action["thread_id"]:
                 raise NeedsAttention("saved dispatch has no saved thread identity")
-            prompt_hash = self.workflow.dispatch_prompt_hash(action)
+            # A saved turn identity is matched exactly; only a lost one needs the prompt.
+            prompt_hash = None if action["turn_id"] else self.workflow.dispatch_prompt_hash(action)
             turns = await slot.agent.read_thread(action["thread_id"])
         except Exception as exc:
             if action["phase"] == "research" and action["state"] != "uncertain":
