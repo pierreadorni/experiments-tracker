@@ -168,12 +168,14 @@ def _queue(
     action_id = str(uuid4())
     # A lead turn sees its run's bounded status and snapshots the run's control revision.
     lead = autopilot_policy.lead_run_id(experiment["contract"])
-    control_revision = project_status = None
+    control_revision = project_status = ledger = None
+    guidance = ""
     if lead:
         control_revision = db.execute(
             "SELECT control_revision FROM autopilot_runs WHERE id=?", (lead,)
         ).fetchone()["control_revision"]
         project_status = autopilot_policy.project_status(db, lead)
+        guidance, ledger = autopilot_policy.lead_context(db, lead)
     prompt = turn_prompt(
         brief=experiment["brief"],
         owner_constraints=owner_constraints,
@@ -183,6 +185,8 @@ def _queue(
         owner_approval=owner_approval,
         orchestrator_approval=orchestrator_approval,
         project_status=project_status,
+        lead_guidance=guidance,
+        ledger=ledger,
     )
     now = clock.now()
     db.execute(

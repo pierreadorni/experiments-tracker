@@ -93,6 +93,60 @@ def lead_hold(db, contract):
     return None if row["status"] in ADMITTING else "autopilot_" + row["status"]
 
 
+# What the lead's work is for in each calendar phase, shown whole in every lead turn.
+PHASE_GUIDANCE = {
+    "foundation": (
+        "Foundation phase: find usable data, models and literature quickly and state a first "
+        "falsifiable question. Do not wait for a perfect protocol; the first result teaches more."
+    ),
+    "main_argument": (
+        "Main-argument phase: explore until a claim holds. After every result, explain it with "
+        "competing explanations, record what stays unexplained, and choose the next experiment "
+        "by how much it could change the project's direction per GPU-hour. Keep the open "
+        "experiment slots busy. A negative or null result is evidence, not a stopping point: "
+        "when a line stalls, consider changing the task, the claim or the framing, since a "
+        "method that does not help one task may matter for another."
+    ),
+    "ablations": (
+        "Ablations phase: strengthen the main claim. List what a reviewer would attack "
+        "(controls, baselines, seeds, untouched data, alternative explanations) and test the "
+        "most damaging point first. Change the claim only when an ablation breaks it."
+    ),
+    "writing": (
+        "Writing phase: draft the paper from saved results and run only correctness and "
+        "essential checks. End with done once the report and paper are ready for review."
+    ),
+}
+LEDGER = "ledger"
+LEDGER_GUIDANCE = (
+    "Keep the research ledger current with update_document name 'ledger' after every result: "
+    "the current claim, hypotheses and their status, results not yet explained with competing "
+    "explanations, and candidate directions with their cost and what each could change. It "
+    "opens every turn, so another agent must be able to continue from it alone.\n"
+)
+
+
+def lead_context(db, run_id, now=None):
+    """The lead's phase guidance and its latest research ledger text, or ``None``."""
+    from .autopilot_models import AutopilotPolicy
+
+    run = db.execute(
+        "SELECT r.borrowed_percent,p.policy FROM autopilot_runs r JOIN autopilot_policies p "
+        "ON p.run_id=r.id AND p.revision=r.policy_revision WHERE r.id=?",
+        (run_id,),
+    ).fetchone()
+    schedule = calendar(
+        AutopilotPolicy.model_validate_json(run["policy"]),
+        clock.now() if now is None else now,
+        run["borrowed_percent"],
+    )
+    ledger = db.execute(
+        "SELECT content FROM autopilot_documents WHERE run_id=? AND name=? ORDER BY version DESC LIMIT 1",
+        (run_id, LEDGER),
+    ).fetchone()
+    return PHASE_GUIDANCE[schedule["phase"]] + "\n" + LEDGER_GUIDANCE, ledger["content"] if ledger else None
+
+
 def project_status(db, run_id, now=None):
     """A compact project status for the lead's turn input; the prompt bounds its size."""
     now = clock.now() if now is None else now
@@ -117,7 +171,8 @@ def project_status(db, run_id, now=None):
         f"control revision {run['control_revision']}",
         f"Calendar: {schedule['phase']} phase, week {schedule['week']:.1f}, "
         f"{schedule['weeks_remaining']:.1f} weeks to handoff",
-        f"Open experiment limit: {policy.max_open_experiments} (the lead is not counted)",
+        f"Open experiments: {_open_members(db, run_id)} of {policy.max_open_experiments} "
+        "(the lead is not counted)",
     ]
     lines += [
         f"- {row['experiment_id']}: {row['phase']}, {row['purpose']}"
@@ -125,6 +180,15 @@ def project_status(db, run_id, now=None):
         for row in members
     ] or ["- no member experiments yet"]
     return "\n".join(lines)
+
+
+def _open_members(db, run_id):
+    return db.execute(
+        "SELECT COUNT(*) FROM autopilot_members m JOIN experiments e ON e.id=m.experiment_id "
+        "WHERE m.run_id=? AND NOT m.deferred AND e.deleted_at IS NULL "
+        "AND e.phase NOT IN ('complete','failed','cancelled')",
+        (run_id,),
+    ).fetchone()[0]
 
 
 # Owner message text in a lead's event line; project_status returns the full text.

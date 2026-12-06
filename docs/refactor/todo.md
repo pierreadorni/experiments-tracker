@@ -738,6 +738,14 @@ Install and publish order for Phase 5: [notes/t5-rollout.md](notes/t5-rollout.md
 - **Tests:** `tests/test_autopilot_wakeups.py` covers an early `done` (lead stays live, one wake, the second `done` adds none and a member event still wakes it), a `done` in the writing phase (lead completes) and an early-completed lead reopening on an owner message but not in the writing phase.
 - **Live:** taking it into use needs an owner install and restart.
 
+### [x] T5.10 Phase guidance and a research ledger in every lead turn (C8) · F+R · S
+
+- **Why:** the live lead treated its scope as one bounded question: the phases reached it only as a calendar line, and nothing kept its open questions between turns. The owner wants an autonomous run that keeps exploring in main argument, strengthens the claim in ablations and writes in the writing phase.
+- **Change:** `autopilot_policy.PHASE_GUIDANCE` gives each calendar phase a short purpose, rendered whole in the lead's PROJECT STATUS with the ledger rule. `ledger` joins the logical documents; the latest version is shown in a new RESEARCH LEDGER section of every lead turn (6 KB, cut with a pointer to `project_status document='ledger'`). Project status reports open, undeferred members against the open-experiment limit. The project-status budget no longer pays for the lead role text. No migration, config key or hold reason; the Worker and UI already accept any document name.
+- **Not done:** nothing enforces a ledger update; the Strategist role (the next card) reads and challenges it.
+- **Tests:** `tests/test_autopilot_wakeups.py` checks the main-argument and writing guidance, the empty and saved ledger, its truncation marker and the open-slot line.
+- **Live:** needs an owner install and restart, shipped with T5.9.
+
 ## Phase 6 — Selectable agent backends: Codex or Claude Agent SDK (C14)
 
 Plan, owner decisions and design: [notes/t6-agent-backends.md](notes/t6-agent-backends.md).

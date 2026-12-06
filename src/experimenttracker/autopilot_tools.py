@@ -91,7 +91,7 @@ DESCRIPTIONS = {
     "answer_experiment_question": "Answer one member's exact pending question. Use approve_experiment_objective for objective approvals.",
     "control_experiment": "Defer or resume a member separately from owner pauses, or abandon it by exact cancellation when the policy allows.",
     "request_integration": "Queue a member's saved branch for the integration worker; the worker owns any approval and the merge.",
-    "update_document": "Publish the next version of one project document from its current base_version, with source references. Numbers need actual project evidence; missing results stay TODO.",
+    "update_document": "Publish the next version of one project document from its current base_version, with source references. The document named ledger is your research ledger, shown at the start of every turn. Numbers need actual project evidence; missing results stay TODO.",
     "approve_experiment_objective": "Record project-orchestrator approval for a member's exact pending objective; this is not an owner answer.",
 }
 TOOLS = [

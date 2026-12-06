@@ -27,6 +27,7 @@ DOCUMENTS = {
     "weekly_report",
     "handoff",
     "guidelines",
+    autopilot_policy.LEDGER,
 }
 
 

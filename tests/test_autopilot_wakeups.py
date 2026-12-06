@@ -305,3 +305,47 @@ def test_a_lead_completed_early_reopens_on_the_next_project_event(runtime, monke
     command(service, "message", text="Too late.")
     assert store.experiment(lead)["phase"] == "complete"
     assert len(updates(store, lead)) == 1
+
+
+def wake_lead(service, run, lead, clock):
+    """Record one member completion and return the lead's resulting follow-up turn."""
+    store = service.store
+    eid, _ = member(service, run)
+    with store.tx() as db:
+        wakeups.member_update(store, db, eid, f"complete:{eid}")
+    clock.advance(60)
+    action = follow_up_turn(store, lead)
+    with store.tx() as db:
+        db.execute(
+            "UPDATE agent_actions SET state='completed',thread_id='lead-thread',turn_id=? WHERE id=?",
+            (f"turn-{action['id']}", action["id"]),
+        )
+    return action["input"]
+
+
+def test_each_lead_turn_opens_with_its_phase_guidance_and_ledger(runtime, monkeypatch):
+    from test_iteration_autopilot import tool
+
+    from experimenttracker.research.prompt import MAX_LEDGER_BYTES
+
+    service, run, lead, clock = settled_lead(runtime, monkeypatch)
+    clock.advance(WEEK)
+    prompt = wake_lead(service, run, lead, clock)
+    assert "Main-argument phase: explore until a claim holds." in prompt
+    assert "Keep the research ledger current with update_document name 'ledger'" in prompt
+    assert "RESEARCH LEDGER\nno ledger saved yet" in prompt
+    assert "Open experiments: 1 of 2 (the lead is not counted)" in prompt
+
+    identity = lead_action(service, run)
+    ledger = "Claim: none yet.\nUnexplained: the null on the first task.\n" + "x" * MAX_LEDGER_BYTES
+    tool(service, identity, "update_document", name="ledger", base_version=0, text=ledger)
+    with service.store.tx() as db:
+        db.execute("UPDATE agent_actions SET state='completed' WHERE id=?", (identity,))
+    prompt = wake_lead(service, run, lead, clock)
+    assert "RESEARCH LEDGER\nClaim: none yet.\nUnexplained: the null on the first task." in prompt
+    assert "[truncated] Read the full ledger with project_status document='ledger'." in prompt
+
+    clock.advance(int(8.5 * WEEK))
+    prompt = wake_lead(service, run, lead, clock)
+    assert "Writing phase: draft the paper from saved results" in prompt
+    assert "Main-argument phase" not in prompt

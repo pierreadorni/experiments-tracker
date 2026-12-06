@@ -37,6 +37,9 @@ MAX_OBLIGATIONS_BYTES = 800
 MAX_APPROVAL_CONTEXT_BYTES = 5500
 # An Autopilot lead's project status shares the same turn budget.
 MAX_PROJECT_STATUS_BYTES = 1600
+# The lead's research ledger opens every lead turn; project_status reads the full text.
+MAX_LEDGER_BYTES = 6000
+_LEDGER_TRUNCATED = " [truncated] Read the full ledger with project_status document='ledger'."
 
 # The Autopilot lead's role, rendered whole ahead of its bounded project status.
 LEAD_ROLE = (
@@ -303,6 +306,8 @@ def turn_prompt(
     owner_approval: tuple[str, str, str] | None = None,
     orchestrator_approval: tuple[str, str] | None = None,
     project_status: str | None = None,
+    lead_guidance: str = "",
+    ledger: str | None = None,
 ) -> str:
     """Build one deterministic, bounded turn prompt from the saved turn inputs.
 
@@ -336,9 +341,19 @@ def turn_prompt(
         budget -= 128
     status = ""
     if project_status is not None:
-        header = "\nPROJECT STATUS\n" + LEAD_ROLE
-        status_budget = min(budget - 512, MAX_PROJECT_STATUS_BYTES) - len(header.encode()) - 1
+        header = "\nPROJECT STATUS\n" + LEAD_ROLE + _printable(_text(lead_guidance, "lead guidance"))
+        status_budget = min(budget - 512, MAX_PROJECT_STATUS_BYTES) - 1
         status = header + _fit(_printable(_text(project_status, "project status")), status_budget) + "\n"
+        ledger_text = (
+            _fit(
+                _printable(_text(ledger, "ledger")),
+                min(MAX_LEDGER_BYTES, budget - 1024 - len(status.encode())),
+                _LEDGER_TRUNCATED,
+            )
+            if ledger
+            else "no ledger saved yet"
+        )
+        status += f"\nRESEARCH LEDGER\n{ledger_text}\n"
         budget -= len(status.encode())
     brief_text = _fit(brief, min(budget, MAX_BRIEF_BYTES), _TRUNCATED_OWNER_TEXT)
     budget -= len(brief_text.encode())

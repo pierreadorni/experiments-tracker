@@ -94,6 +94,10 @@ revisions, calendar boundaries, deadlines). The run lasts until its writing
 phase: a lead turn that ends with `done` earlier is accepted, but the lead stays
 live and is woken once to choose its next question. A lead that completed early
 under an older release reopens on the next project update.
+Every lead turn opens with guidance for the current calendar phase, the count of
+open member experiments, and the run's research ledger: the `ledger` project
+document, which the lead keeps current with `update_document` (claim, hypotheses,
+unexplained results, candidate directions) and which is shown up to 6 KB.
 
 The policy (calendar, open-experiment limit, approval envelope, subscription
 reserves) is data checked where work is admitted, not a second engine. Pausing or
