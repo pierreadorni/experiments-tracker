@@ -253,6 +253,8 @@ class ResearchDispatch:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            # The saved row may later be overwritten by readback; keep the cause in the log.
+            log.warning("research dispatch of action %s raised %s: %s", action["id"], type(exc).__name__, exc)
             current = self.store.one("SELECT * FROM agent_actions WHERE id=?", (action["id"],))
             if current is None or current["state"] not in ("pending", "dispatching", "running"):
                 return

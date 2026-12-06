@@ -25,7 +25,7 @@ from . import (
     resolver,
     strategist,
 )
-from .agent_pool import SUPERVISOR_PRIORITY, TITLE_PRIORITY, AgentPool, experiment_owner, strategist_owner
+from .agent_pool import SUPERVISOR_PRIORITY, TITLE_PRIORITY, AgentPool, experiment_owner
 from .autopilot import Autopilot
 from .cancellation import process_cancellations
 from .codex_client import CodexAgent, NeedsAttention, TerminalTurnError
@@ -1098,7 +1098,7 @@ class Workflow:
                 role="strategist",
                 source_table="agent_actions",
                 row=action,
-                owner=strategist_owner(lead),
+                owner=experiment_owner(lead),
                 priority=SUPERVISOR_PRIORITY,
                 any_lane=True,
             )
@@ -1158,6 +1158,7 @@ class Workflow:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            log.exception("Strategist dispatch failed for action %s", action["id"])
             current = self.store.one("SELECT * FROM agent_actions WHERE id=?", (action["id"],))
             unsettled = current["state"] in ("dispatching", "running") and not isinstance(
                 exc, TerminalTurnError

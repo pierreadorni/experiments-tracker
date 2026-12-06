@@ -9,7 +9,7 @@ from test_iteration_autopilot import action as lead_action
 from test_iteration_autopilot import command, tool
 
 from experimenttracker import strategist
-from experimenttracker.agent_pool import experiment_owner, strategist_owner
+from experimenttracker.agent_pool import experiment_owner
 from experimenttracker.autopilot_budget import WEEK
 from experimenttracker.research import wakeups
 from experimenttracker.research.session import follow_up_turn
@@ -202,18 +202,24 @@ async def test_dispatch_runs_a_fresh_thread_and_publishes(runtime, monkeypatch):
     assert service.document(run["id"], "strategy")["version"] == 1
 
 
-def test_a_running_session_does_not_hold_the_leads_own_turns(runtime, monkeypatch):
+def test_a_session_and_the_leads_turns_never_overlap(runtime, monkeypatch):
     service, run, lead, clock = main_argument(runtime, monkeypatch)
     workflow = runtime[3]
     queued(service, run)
+    (session,) = sessions(service.store, lead)
+    # A queued session waits for admission instead of being abandoned.
+    assert service.store.one("SELECT owner,kind,state FROM obligations WHERE target=?", (session["id"],)) == {
+        "owner": "backend",
+        "kind": "agent_turn",
+        "state": "open",
+    }
+    assert workflow.agent_pool.owner_free(experiment_owner(lead))
     with service.store.tx() as db:
         db.execute(
-            "UPDATE agent_actions SET state='running',thread_id='t',turn_id='u' WHERE experiment_id=? "
-            "AND phase='strategist'",
-            (lead,),
+            "UPDATE agent_actions SET state='running',thread_id='t',turn_id='u' WHERE id=?", (session["id"],)
         )
-    assert workflow.agent_pool.owner_free(experiment_owner(lead))
-    assert not workflow.agent_pool.owner_free(strategist_owner(lead))
+    # While the session runs, the lead's next turn waits; its wakeups are still saved.
+    assert not workflow.agent_pool.owner_free(experiment_owner(lead))
     with service.store.tx() as db:
         assert wakeups.project_update(service.store, db, run["id"], "message:x") is not None
 

@@ -67,15 +67,6 @@ def experiment_owner(eid):
     return ("experiment", eid)
 
 
-def strategist_owner(eid):
-    """A Strategist session runs beside its lead's turns, one session per lead at a time."""
-    return ("strategist", eid)
-
-
-def action_owner(row):
-    return (strategist_owner if row["phase"] == "strategist" else experiment_owner)(row["experiment_id"])
-
-
 def project_owner(pid):
     return ("project", pid)
 
@@ -392,12 +383,10 @@ class AgentPool:
         ):
             return False
         kind, identity = owner
-        if kind in ("experiment", "strategist"):
-            # A lead's Strategist sessions and its own turns are separate owners.
-            phase = "phase='strategist'" if kind == "strategist" else "phase!='strategist'"
+        if kind == "experiment":
+            # A lead's Strategist sessions share its owner, so they never overlap its turns.
             return not self.store.one(
-                f"SELECT 1 FROM agent_actions WHERE experiment_id=? AND {phase} "
-                f"AND state IN {UNSETTLED_STATES_SQL}",
+                f"SELECT 1 FROM agent_actions WHERE experiment_id=? AND state IN {UNSETTLED_STATES_SQL}",
                 (identity,),
             )
         return not self.store.one(
@@ -578,7 +567,9 @@ class AgentPool:
             "SELECT id,experiment_id,phase,thread_id,turn_id FROM agent_actions "
             f"WHERE state IN {SAVED_OWNED_STATES}"
         ):
-            self._saved("agent_actions", row, role_for_phase(row["phase"]), action_owner(row))
+            self._saved(
+                "agent_actions", row, role_for_phase(row["phase"]), experiment_owner(row["experiment_id"])
+            )
         for row in self.store.rows(
             f"SELECT id,project_id,thread_id,turn_id FROM project_turns WHERE state IN {SAVED_OWNED_STATES}"
         ):
