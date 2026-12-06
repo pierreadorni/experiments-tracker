@@ -305,15 +305,29 @@ def project_update(store, db, run_id, source_id, *, now=None):
     """Wake a run's lead once per exact project event, in the caller's transaction.
 
     A draft, stopped or completed run, or a lead that is missing, deleted or terminal,
-    records nothing. A paused run's wakeups are saved and stay unconsumed until the
+    records nothing, except that a lead which completed before the writing phase
+    reopens. A paused run's wakeups are saved and stay unconsumed until the
     run admits the lead's next turn again.
     """
-    from ..autopilot_policy import lead_id
+    from ..autopilot_policy import lead_id, lead_may_finish
 
     run = db.execute("SELECT status FROM autopilot_runs WHERE id=?", (run_id,)).fetchone()
     if run is None or run["status"] in ("draft", "stopped", "completed"):
         return None
     lead = db.execute("SELECT phase,deleted_at FROM experiments WHERE id=?", (lead_id(run_id),)).fetchone()
+    if (
+        lead is not None
+        and lead["deleted_at"] is None
+        and lead["phase"] == "complete"
+        and not lead_may_finish(db, run_id, now)
+    ):
+        # A lead that finished before the writing phase returns to the live contract 4
+        # phase on the next project event, so that event wakes it.
+        db.execute(
+            "UPDATE experiments SET phase='preparing' WHERE id=? AND phase='complete'", (lead_id(run_id),)
+        )
+        store.emit(db, lead_id(run_id), "state_changed", {"phase": "preparing", "reopened_by": source_id})
+        lead = {"phase": "preparing", "deleted_at": None}
     if lead is None or lead["deleted_at"] is not None or lead["phase"] in _TERMINAL_PHASES:
         return None
     return record(store, lead_id(run_id), PROJECT_UPDATE, source_id, db=db, now=now)

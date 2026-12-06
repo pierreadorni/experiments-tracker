@@ -730,6 +730,14 @@ Install and publish order for Phase 5: [notes/t5-rollout.md](notes/t5-rollout.md
   Cover malformed math, literal dollar signs, rendering replay, and archived and
   queued plain-text reports.
 
+### [x] T5.9 An Autopilot lead keeps researching until the writing phase (C8) · F+R · S
+
+- **Why:** on 2026-12-04 the live lead ended its turn with `done` after one hypothesis, with four weeks left. `done` completed the lead, `project_update` then dropped every later event for a terminal lead, and nothing moved the run to `handoff_ready`, so the run stayed `active` and idle with no way for the owner to restart it. The owner wants the run to keep exploring, without needing the owner to restart it.
+- **Change:** `autopilot_policy.lead_may_finish` allows a lead to end its run only in the writing phase, after the handoff, or when the run is no longer active or paused. Before then, settlement keeps a lead's `done` turn completed but leaves the lead live, emits `autopilot_lead_done_refused`, and records one `project_update` (`early_done:<action>`) whose event line asks for the next question; a second `done` in a row waits for the next project event, so the lead cannot loop on itself. `project_update` reopens a lead that completed early (phase back to `preparing`) so the next event wakes it; this restarts the live run on its next weekly report or owner message. The lead role states the rule. No migration, config key or hold reason.
+- **Not done:** the lead's `done` in the writing phase still does not set `handoff_ready` (design §2); the deadline handoff remains the only transition. Phase-specific guidance, a research ledger and the Strategist role are separate follow-ups.
+- **Tests:** `tests/test_autopilot_wakeups.py` covers an early `done` (lead stays live, one wake, the second `done` adds none and a member event still wakes it), a `done` in the writing phase (lead completes) and an early-completed lead reopening on an owner message but not in the writing phase.
+- **Live:** taking it into use needs an owner install and restart.
+
 ## Phase 6 — Selectable agent backends: Codex or Claude Agent SDK (C14)
 
 Plan, owner decisions and design: [notes/t6-agent-backends.md](notes/t6-agent-backends.md).

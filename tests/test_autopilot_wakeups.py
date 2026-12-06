@@ -219,3 +219,89 @@ def test_a_paused_runs_updates_stay_unconsumed_until_resume(runtime, monkeypatch
     with store.tx() as db:
         assert wakeups.member_update(store, db, eid, f"complete:{eid}") is None
     assert len(updates(store, lead)) == 1
+
+
+def settle_lead_done(service, run, lead, identity=None):
+    """Settle one running lead turn that ends with ``done`` beside a ready report."""
+    store = service.store
+    if not store.rows("SELECT 1 FROM report_versions WHERE experiment_id=? AND state='ready'", (lead,)):
+        store.report_state(lead, store.working_report(lead, "# Synthetic", str(uuid4())), "ready")
+    if identity is None:
+        identity = lead_action(service, run)
+    turn = settlement.TurnEnd(
+        status="done",
+        summary="The first line of work ended.",
+        next="Nothing further.",
+        integrate={"value": False, "reason": "No branch changes."},
+    )
+    expected = store.one("SELECT * FROM agent_actions WHERE id=?", (identity,))
+    settlement._settle(
+        store,
+        expected,
+        turn_id="lead-turn",
+        state="completed",
+        result=encode(turn.model_dump()),
+        error=None,
+        turn=turn,
+    )
+    return identity
+
+
+def test_a_lead_done_before_the_writing_phase_keeps_researching(runtime, monkeypatch):
+    service, run, lead, clock = settled_lead(runtime, monkeypatch)
+    store = service.store
+    clock.advance(WEEK)
+    first = settle_lead_done(service, run, lead)
+
+    assert store.experiment(lead)["phase"] == "preparing"
+    assert store.rows(
+        "SELECT 1 FROM events WHERE experiment_id=? AND kind='autopilot_lead_done_refused'", (lead,)
+    )
+    assert set(updates(store, lead)) == {f"early_done:{first}"}
+    clock.advance(60)
+    action = follow_up_turn(store, lead)
+    assert (
+        f"Your turn {first} ended with done, but the run continues until its writing phase" in action["input"]
+    )
+    with store.tx() as db:
+        db.execute(
+            "UPDATE agent_actions SET state='running',thread_id='lead-thread',turn_id='lead-turn' WHERE id=?",
+            (action["id"],),
+        )
+
+    # A second done in a row waits for the next project event instead of waking itself.
+    settle_lead_done(service, run, lead, action["id"])
+    assert store.experiment(lead)["phase"] == "preparing"
+    assert set(updates(store, lead)) == {f"early_done:{first}"}
+    eid, _ = member(service, run)
+    with store.tx() as db:
+        assert wakeups.member_update(store, db, eid, f"complete:{eid}") is not None
+
+
+def test_a_lead_done_in_the_writing_phase_completes_the_lead(runtime, monkeypatch):
+    service, run, lead, clock = settled_lead(runtime, monkeypatch)
+    clock.advance(int(9.5 * WEEK))
+    settle_lead_done(service, run, lead)
+    assert service.store.experiment(lead)["phase"] == "complete"
+    assert not updates(service.store, lead)
+
+
+def test_a_lead_completed_early_reopens_on_the_next_project_event(runtime, monkeypatch):
+    service, run, lead, clock = settled_lead(runtime, monkeypatch)
+    store = service.store
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET phase='complete' WHERE id=?", (lead,))
+    message = command(service, "message", text="Keep exploring.")["request_id"]
+
+    assert store.experiment(lead)["phase"] == "preparing"
+    assert set(updates(store, lead)) == {f"message:{message}"}
+    clock.advance(60)
+    assert "Owner message to the run: Keep exploring." in follow_up_turn(store, lead)["input"]
+
+    # In the writing phase a completed lead stays complete and records nothing.
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET phase='complete' WHERE id=?", (lead,))
+    clock.advance(int(9.5 * WEEK))
+    command(service, "message", text="Too late.")
+    assert store.experiment(lead)["phase"] == "complete"
+    assert len(updates(store, lead)) == 1

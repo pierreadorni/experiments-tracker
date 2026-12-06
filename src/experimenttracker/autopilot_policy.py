@@ -56,6 +56,25 @@ def lead_run_id(contract):
     return marker.get("run_id") if isinstance(marker, dict) else None
 
 
+def lead_may_finish(db, run_id, now=None):
+    """A lead may end its run only in the writing phase, after the handoff, or once the run stopped."""
+    from .autopilot_models import AutopilotPolicy
+
+    run = db.execute(
+        "SELECT r.status,r.borrowed_percent,p.policy FROM autopilot_runs r JOIN autopilot_policies p "
+        "ON p.run_id=r.id AND p.revision=r.policy_revision WHERE r.id=?",
+        (run_id,),
+    ).fetchone()
+    if run is None or run["status"] not in ("active", "paused"):
+        return True
+    schedule = calendar(
+        AutopilotPolicy.model_validate_json(run["policy"]),
+        clock.now() if now is None else now,
+        run["borrowed_percent"],
+    )
+    return schedule["handoff_due"] or schedule["phase"] == "writing"
+
+
 def lead_brief(policy):
     parts = [("Subject", policy.subject), ("Scope", policy.scope)]
     parts += [("Exclusions", policy.exclusions), ("Instructions", policy.instructions)]
@@ -135,6 +154,11 @@ def update_line(db, run_id, source_id):
         "report": "Weekly report due at {}",
         "review": "Scheduled review due at {}",
         "handoff": "Handoff deadline reached{}",
+        "early_done": (
+            "Your turn {} ended with done, but the run continues until its writing phase "
+            "(see the calendar in project status). Treat the finished work as evidence: say what "
+            "it showed, what it leaves unexplained, and start the next most informative question"
+        ),
     }
     template = lines.get(kind)
     parts = rest.split(":") if rest else []

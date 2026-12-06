@@ -90,7 +90,10 @@ tools: `project_status`, `create_experiment`, `message_experiment`,
 `approve_experiment_objective`, plus `cluster_info`, `save_checkpoint`,
 `update_report` and `ask_owner`. It wakes once per burst of project updates
 (member approval requests, completions and failures, owner messages, policy
-revisions, calendar boundaries, deadlines).
+revisions, calendar boundaries, deadlines). The run lasts until its writing
+phase: a lead turn that ends with `done` earlier is accepted, but the lead stays
+live and is woken once to choose its next question. A lead that completed early
+under an older release reopens on the next project update.
 
 The policy (calendar, open-experiment limit, approval envelope, subscription
 reserves) is data checked where work is admitted, not a second engine. Pausing or

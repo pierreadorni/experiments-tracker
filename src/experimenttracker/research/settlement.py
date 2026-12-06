@@ -20,6 +20,7 @@ import json
 
 from pydantic import ValidationError
 
+from .. import autopilot_policy
 from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from ..store import encode
@@ -253,6 +254,30 @@ def _lead_failure(db, eid, action_id):
     return not _terminal(_experiment_in_tx(db, eid)) and not wakeups.resumes_interrupted(db, eid)
 
 
+def _early_lead_done(store, db, expected):
+    """Keep an Autopilot lead researching when it ends with ``done`` before the writing phase.
+
+    The turn stays completed and the lead stays in research. It is woken once to choose
+    its next question; a second ``done`` in a row waits for the next project event.
+    """
+    eid = expected["experiment_id"]
+    row = db.execute(
+        "SELECT json_extract(contract,'$.autopilot_lead.run_id') AS run_id FROM experiments WHERE id=?",
+        (eid,),
+    ).fetchone()
+    if row is None or row["run_id"] is None or autopilot_policy.lead_may_finish(db, row["run_id"]):
+        return False
+    store.emit(db, eid, "autopilot_lead_done_refused", {"action_id": expected["id"]})
+    previous = db.execute(
+        "SELECT result FROM agent_actions WHERE experiment_id=? AND id!=? AND state='completed' "
+        "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+        (eid, expected["id"]),
+    ).fetchone()
+    if not (previous and json.loads(previous["result"] or "{}").get("status") == "done"):
+        wakeups.project_update(store, db, row["run_id"], f"early_done:{expected['id']}")
+    return True
+
+
 def _settle(store, expected, *, turn_id, state, result, error, turn=None):
     changes = {"state": state, "result": result, "error": error}
     if turn_id != expected["turn_id"]:
@@ -296,7 +321,12 @@ def _settle(store, expected, *, turn_id, state, result, error, turn=None):
         if state == "failed" and _lead_failure(db, eid, expected["id"]):
             # A failed member turn needs its Autopilot lead; any other experiment is skipped.
             wakeups.member_update(store, db, eid, f"failed:{eid}:{expected['id']}")
-        if turn is not None and turn.status == "done" and not _terminal(experiment):
+        if (
+            turn is not None
+            and turn.status == "done"
+            and not _terminal(experiment)
+            and not _early_lead_done(store, db, expected)
+        ):
             db.execute(
                 "UPDATE experiments SET phase='complete' WHERE id=? AND phase NOT IN ('cancelled','complete','failed') AND deleted_at IS NULL",
                 (eid,),
