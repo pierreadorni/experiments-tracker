@@ -269,7 +269,7 @@ def _early_lead_done(store, db, expected):
         return False
     store.emit(db, eid, "autopilot_lead_done_refused", {"action_id": expected["id"]})
     previous = db.execute(
-        "SELECT result FROM agent_actions WHERE experiment_id=? AND id!=? AND state='completed' "
+        "SELECT result FROM agent_actions WHERE experiment_id=? AND id!=? AND phase='research' AND state='completed' "
         "ORDER BY created_at DESC,rowid DESC LIMIT 1",
         (eid, expected["id"]),
     ).fetchone()

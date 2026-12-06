@@ -35,6 +35,11 @@ class AutopilotPolicy(StrictModel):
     weekly_reserve: int = Field(default=25, ge=0, le=90)
     model: str | None = Field(default=None, max_length=200)
     reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    # The Strategist's fresh direction sessions (T5.11); no model means the executor default.
+    strategist_model: str | None = Field(default=None, max_length=200)
+    strategist_reasoning_effort: (
+        Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None
+    ) = None
     may_abandon: bool = True
     weekly_report_at: float | None = None
     notifications: bool = True

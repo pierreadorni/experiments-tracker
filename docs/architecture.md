@@ -99,6 +99,21 @@ open member experiments, and the run's research ledger: the `ledger` project
 document, which the lead keeps current with `update_document` (claim, hypotheses,
 unexplained results, candidate directions) and which is shown up to 6 KB.
 
+A Strategist decides the run's direction (T5.11). During main argument and
+ablations, a session is queued when there is news (a finished member, a calendar
+boundary, an owner message, a refused lead `done`) and at least four hours have
+passed since the last one, or weekly when nothing happens. Each session is one
+`agent_actions` row with phase `strategist` on the lead experiment: its exact
+prompt (policy, calendar, status, ledger, claims, weekly report, literature, its
+previous note and every member report) is saved before dispatch, and it runs as a
+fresh, read-only, tool-free turn with structured output, on the policy's
+`strategist_model` and `strategist_reasoning_effort` (default: the executor model
+at `high`). The note is published as the next `strategy` document version and
+wakes the lead, which follows its decision and first brief or records in the
+ledger why not. Nobody approves a note. A session has its own pool owner, so it
+never holds the lead's turns; a lost turn is read back by its saved identity and
+never resent. The synthetic demo runs no Strategist.
+
 The policy (calendar, open-experiment limit, approval envelope, subscription
 reserves) is data checked where work is admitted, not a second engine. Pausing or
 revising a run holds the lead's turns. The GPU-week budget is not enforced on

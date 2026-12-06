@@ -396,7 +396,8 @@ class Controller:
     async def call(self, eid, name, args):
         wf = self.workflow
         action = wf.store.one(
-            "SELECT * FROM agent_actions WHERE experiment_id=? AND state IN ('dispatching','running') ORDER BY rowid DESC LIMIT 1",
+            "SELECT * FROM agent_actions WHERE experiment_id=? AND phase!='strategist' "
+            "AND state IN ('dispatching','running') ORDER BY rowid DESC LIMIT 1",
             (eid,),
         )
         if not action or action["experiment_id"] != eid or action["state"] not in ("dispatching", "running"):

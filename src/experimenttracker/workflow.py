@@ -14,6 +14,7 @@ from uuid import uuid4
 from . import (
     agent_conventions,
     artifacts,
+    autopilot_policy,
     clock,
     creation_policy,
     early_repair,
@@ -22,11 +23,12 @@ from . import (
     legacy_archive_actions,
     reporting,
     resolver,
+    strategist,
 )
-from .agent_pool import TITLE_PRIORITY, AgentPool, experiment_owner
+from .agent_pool import SUPERVISOR_PRIORITY, TITLE_PRIORITY, AgentPool, experiment_owner, strategist_owner
 from .autopilot import Autopilot
 from .cancellation import process_cancellations
-from .codex_client import CodexAgent, NeedsAttention
+from .codex_client import CodexAgent, NeedsAttention, TerminalTurnError
 from .controller import Controller, ControllerDecision
 from .conversation import Conversation
 from .core import (
@@ -160,6 +162,8 @@ class Workflow:
         self.controller = Controller(self)
         # The Autopilot service; callers read it as ``research.service``.
         self.research = SimpleNamespace(service=Autopilot(store, config))
+        # Process-local spacing of Strategist read-backs; a restart may read back at once.
+        self._strategist_readback = {}
         self.research_dispatch = ResearchDispatch(self, partial(settle_research_turn, self))
         self.live_steering = LiveSteering(self)
         self.resolver = TurnResolver(self)
@@ -767,6 +771,7 @@ class Workflow:
         await self.prepare_research_turns()
         await self.research_dispatch.advance()
         await self.advance_title()
+        await self.advance_strategist()
 
     async def prepare_research_turns(self):
         """Queue and verify one C7 turn before its dispatcher can open a session.
@@ -1030,6 +1035,136 @@ class Workflow:
                 any_lane=True,
             )
             return
+
+    async def advance_strategist(self):
+        """Queue, read back and dispatch Autopilot Strategist sessions (T5.11).
+
+        A due run gets one session with its exact prompt saved first. A session whose
+        turn outlived its task is read back by its saved identity and never resent;
+        an unreadable one stays uncertain and blocks only later Strategist sessions.
+        """
+        if self.config.mode == "demo":
+            return  # the synthetic demo agent answers only its own scripted payloads
+        for run in self.store.rows("SELECT id FROM autopilot_runs WHERE status='active' ORDER BY created_at"):
+            with self.store.tx() as db:
+                reason = strategist.due(db, run["id"])
+                if reason:
+                    strategist.queue(self.store, db, run["id"], reason)
+        if not self.agent_ready:
+            return
+        for action in self.store.rows(
+            "SELECT * FROM agent_actions WHERE phase=? AND state IN ('dispatching','running','uncertain') "
+            "ORDER BY created_at",
+            (strategist.PHASE,),
+        ):
+            reservation = self.agent_pool.lookup("agent_actions", action["id"])
+            if reservation is not None and reservation.slot is not None:
+                continue
+            if not (action["thread_id"] and action["turn_id"]):
+                self._action_state(
+                    action["id"], "uncertain", error="Strategist dispatch outcome is unknown", expected=action
+                )
+                continue
+            if self._strategist_readback.get(action["id"], 0) > clock.now() - 1800:
+                continue
+            self._strategist_readback[action["id"]] = clock.now()
+            slot = self.agent_pool.read_slot(reservation) if reservation else None
+            if slot is None:
+                continue
+            try:
+                result = await slot.agent.read_turn(action["thread_id"], action["turn_id"])
+                strategist.publish(self.store, action, result)
+            except (TerminalTurnError, ValueError) as exc:
+                # The saved turn ended without a valid note: a known outcome, not a lost one.
+                self._action_state(action["id"], "failed", error=str(exc)[:1000], expected=action)
+            except Exception as exc:
+                self._action_state(action["id"], "uncertain", error=str(exc)[:1000], expected=action)
+            self.agent_pool.settle_row("agent_actions", action["id"])
+        for action in self.store.rows(
+            "SELECT * FROM agent_actions WHERE phase=? AND state='pending' ORDER BY created_at",
+            (strategist.PHASE,),
+        ):
+            lead = action["experiment_id"]
+            exp = self.store.experiment(lead)
+            if exp["deleted_at"] or exp["pause_agent"]:
+                continue
+            with self.store.tx() as db:
+                if autopilot_policy.lead_hold(db, exp["contract"]):
+                    continue
+            if not self.agent_pool.quota(eid=lead).admitted:
+                continue
+            self.propose_agent(
+                lambda slot, action=action: self.dispatch_strategist(action, slot),
+                role="strategist",
+                source_table="agent_actions",
+                row=action,
+                owner=strategist_owner(lead),
+                priority=SUPERVISOR_PRIORITY,
+                any_lane=True,
+            )
+
+    async def dispatch_strategist(self, action, slot):
+        """Run one fresh, tool-free Strategist turn; a lost outcome is read back, never resent."""
+        eid = action["experiment_id"]
+        expected = action
+        try:
+            await self.refresh_quota(slot)
+            if blocked(self.store) or not self.agent_pool.quota(eid=eid).admitted:
+                return
+            saved = json.loads(action["input"])
+            model = saved["model"] or slot.agent.resolved_model
+            efforts = next(
+                (m["reasoning_efforts"] for m in getattr(slot.agent, "models", []) if m["id"] == model), None
+            )
+            if efforts is not None and saved["effort"] not in efforts:
+                self._action_state(
+                    action["id"],
+                    "failed",
+                    error=f"{model} does not offer effort {saved['effort']}",
+                    expected=expected,
+                )
+                return
+            self.root(eid).mkdir(parents=True, exist_ok=True)
+            thread_id, _ = await slot.agent.session(None, self.root(eid), model=model)
+            if blocked(self.store) or not self.agent_pool.quota(eid=eid).admitted:
+                return
+            with self.store.tx() as db:
+                expected = action_obligations.transition(
+                    db, action["id"], action_obligations.dispatch_changes(thread_id), expected=expected
+                )
+                self.store.emit(
+                    db, eid, "agent_dispatch_intent", {"action_id": action["id"], "thread_id": thread_id}
+                )
+            turn_id = await slot.agent.begin(
+                thread_id,
+                saved["prompt"],
+                strategist.StrategyNote.model_json_schema(),
+                effort=saved["effort"],
+            )
+            with self.store.tx() as db:
+                expected = action_obligations.transition(
+                    db, action["id"], action_obligations.turn_changes(turn_id), expected=expected
+                )
+                self.store.emit(
+                    db, eid, "agent_turn_started", {"action_id": action["id"], "turn_id": turn_id}
+                )
+            result = await slot.agent.finish(thread_id, turn_id)
+            try:
+                strategist.publish(self.store, expected, result)
+            except ValueError as exc:
+                self._action_state(
+                    action["id"], "failed", error=f"strategy validation: {exc}"[:1000], expected=expected
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            current = self.store.one("SELECT * FROM agent_actions WHERE id=?", (action["id"],))
+            unsettled = current["state"] in ("dispatching", "running") and not isinstance(
+                exc, TerminalTurnError
+            )
+            self._action_state(
+                action["id"], "uncertain" if unsettled else "failed", error=str(exc)[:1000], expected=expected
+            )
 
     def queue_title_turns(self, choice):
         """Save one pending small-model title turn per untitled live contract 4 experiment.

@@ -122,7 +122,9 @@ LEDGER_GUIDANCE = (
     "Keep the research ledger current with update_document name 'ledger' after every result: "
     "the current claim, hypotheses and their status, results not yet explained with competing "
     "explanations, and candidate directions with their cost and what each could change. It "
-    "opens every turn, so another agent must be able to continue from it alone.\n"
+    "opens every turn, so another agent must be able to continue from it alone. A Strategist "
+    "reads it with the reports after each batch of results and publishes a strategy note; follow "
+    "the latest note's decision and first brief, or record in the ledger why not.\n"
 )
 
 
@@ -174,12 +176,28 @@ def project_status(db, run_id, now=None):
         f"Open experiments: {_open_members(db, run_id)} of {policy.max_open_experiments} "
         "(the lead is not counted)",
     ]
+    lines.append(_strategy_line(db, run_id))
     lines += [
         f"- {row['experiment_id']}: {row['phase']}, {row['purpose']}"
         + (", deferred" if row["deferred"] else "")
         for row in members
     ] or ["- no member experiments yet"]
     return "\n".join(lines)
+
+
+def _strategy_line(db, run_id):
+    note = db.execute(
+        "SELECT version,created_at FROM autopilot_documents WHERE run_id=? AND name='strategy' "
+        "ORDER BY version DESC LIMIT 1",
+        (run_id,),
+    ).fetchone()
+    pending = db.execute(
+        "SELECT 1 FROM agent_actions WHERE experiment_id=? AND phase='strategist' "
+        "AND state IN ('pending','dispatching','running')",
+        (lead_id(run_id),),
+    ).fetchone()
+    text = f"Strategy note: version {note['version']}" if note else "Strategy note: none yet"
+    return text + ("; a Strategist session is in progress" if pending else "")
 
 
 def _open_members(db, run_id):
@@ -218,6 +236,10 @@ def update_line(db, run_id, source_id):
         "report": "Weekly report due at {}",
         "review": "Scheduled review due at {}",
         "handoff": "Handoff deadline reached{}",
+        "strategy": (
+            "Strategist note version {} is ready: read it with project_status document='strategy', "
+            "then follow its decision and start its first brief, or record in the ledger why not"
+        ),
         "early_done": (
             "Your turn {} ended with done, but the run continues until its writing phase "
             "(see the calendar in project status). Treat the finished work as evidence: say what "
