@@ -145,6 +145,11 @@ async def test_unknown_saved_turns_count_once_and_readback_needs_no_capacity(run
     offer(wf, pending, started)
     wf.agent_pool.admit()
     assert started == [] and wf.agent_pool.proposals == []
+    # A turn its own live dispatch task still owns is never read back: the readback
+    # would see it in progress and strand it uncertain while the task finishes it.
+    await wf.advance_title()
+    assert store.one("SELECT state FROM agent_actions WHERE id=?", (title["id"],))["state"] == "running"
+    wf.agent_pool.settle(wf.agent_pool.lookup("agent_actions", title["id"]))
     # Readback is not an admission: it settles the saved turn without a new turn.
     await wf.advance_title()
     assert store.one("SELECT state FROM agent_actions WHERE id=?", (title["id"],))["state"] == "completed"
@@ -364,4 +369,21 @@ async def test_a_live_project_role_keeps_its_process_from_reconnecting(runtime):
     await wf.step_control_after_observe(closed_at)
     assert [slot.agent.closes for slot in wf.agent_pool.slots] == [1, 1]
     assert [slot.agent.start_count for slot in wf.agent_pool.slots] == [2, 2]
+    await wf.close()
+
+
+async def test_a_failed_slot_task_surfaces_once_and_frees_its_slot(runtime):
+    wf = await pooled(runtime)
+    slot = wf.agent_pool.slots[1]
+
+    async def escaped():
+        raise RuntimeError("synthetic escaped dispatch error")
+
+    slot.agent_task = asyncio.ensure_future(escaped())
+    await asyncio.sleep(0)
+    with pytest.raises(RuntimeError):
+        await wf.step_control_after_observe(wf.last_agent_start)
+    # The finished task is cleared before its error surfaces, so the next pass runs.
+    assert slot.agent_task is None and slot.active_action is None
+    await wf.step_control_after_observe(wf.last_agent_start)
     await wf.close()

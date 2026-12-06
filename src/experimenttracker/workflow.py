@@ -713,16 +713,15 @@ class Workflow:
                 except Exception as exc:
                     self.store.update(exp["id"], error=str(exc), hold_reason="needs_attention")
         if self.agent_task and self.agent_task.done():
-            # Dispatch handles its errors and persists them before returning.
-            self.agent_task.result()
-            self.agent_task = None
-            self.active_action = None
+            # Dispatch handles its errors and persists them before returning. Clear the
+            # finished task first so an escaped error surfaces once, never every tick.
+            task, self.agent_task, self.active_action = self.agent_task, None, None
+            task.result()
         self.recover_terminal_actions()
         for slot in self.agent_pool.slots[1:]:
             if slot.agent_task and slot.agent_task.done():
-                slot.agent_task.result()
-                slot.agent_task = None
-                slot.active_action = None
+                task, slot.agent_task, slot.active_action = slot.agent_task, None, None
+                task.result()
             if (
                 not slot.agent_ready
                 and not self.agent_pool.process_busy(slot)
@@ -913,6 +912,10 @@ class Workflow:
                 if self.agent_task or not self.agent_ready:
                     return
                 reservation = self.agent_pool.lookup("agent_actions", action["id"])
+                if reservation is not None and reservation.slot is not None:
+                    # Its own dispatch task still owns the turn on a live slot: a
+                    # readback now would see it in progress and strand it uncertain.
+                    continue
                 slot = self.agent_pool.read_slot(reservation)
                 if action["thread_id"] and action["turn_id"]:
                     try:
