@@ -148,9 +148,17 @@ def resumes_interrupted(db, eid):
     return unrequested <= MAX_UNREQUESTED_INTERRUPTIONS
 
 
+NOT_STARTED = "turn_not_started"
+
+
+def not_started_turn(action):
+    """A research turn the resolver proved absent from its readable thread; the thread is intact."""
+    return bool(action["state"] == "failed" and action["error"] == NOT_STARTED and action["thread_id"])
+
+
 def settled_answer_predecessor(action, pending):
     """Resume after the old validation race only from an exact, known turn."""
-    if action["state"] == "completed" or interrupted_turn(action):
+    if action["state"] == "completed" or interrupted_turn(action) or not_started_turn(action):
         return True
     return bool(
         action["state"] == "failed"

@@ -349,3 +349,28 @@ def test_each_lead_turn_opens_with_its_phase_guidance_and_ledger(runtime, monkey
     prompt = wake_lead(service, run, lead, clock)
     assert "Writing phase: draft the paper from saved results" in prompt
     assert "Main-argument phase" not in prompt
+
+
+def test_a_lead_turn_proven_never_started_resumes_its_thread_on_the_next_event(runtime, monkeypatch):
+    service, run, lead, clock = settled_lead(runtime, monkeypatch)
+    store = service.store
+    absent = lead_action(service, run)
+    with store.tx() as db:
+        db.execute(
+            "UPDATE agent_actions SET state='failed',error='turn_not_started',turn_id=NULL WHERE id=?",
+            (absent,),
+        )
+        db.execute(
+            "UPDATE experiments SET hold_reason='agent_dispatch_uncertain',error='turn_not_started' WHERE id=?",
+            (lead,),
+        )
+    # Without new evidence nothing is replayed.
+    clock.advance(600)
+    assert follow_up_turn(store, lead) is None
+
+    command(service, "message", text="Continue from the strategy note.")
+    clock.advance(60)
+    action = follow_up_turn(store, lead)
+    assert f"Research turn {absent} was never started as its own turn." in action["input"]
+    assert "Owner message to the run: Continue from the strategy note." in action["input"]
+    assert action["thread_id"] == "lead-thread"

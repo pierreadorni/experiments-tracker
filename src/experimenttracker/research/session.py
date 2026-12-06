@@ -249,7 +249,9 @@ def _automatic_result(db, eid, intent_id, job):
 
 def _job_events(db, experiment, predecessor, due):
     thread = predecessor["thread_id"]
-    if not predecessor["turn_id"] or not thread or thread != experiment["thread_id"]:
+    # A turn proven never started has no turn identity, but its thread is intact.
+    started = predecessor["turn_id"] or wakeups.not_started_turn(predecessor)
+    if not started or not thread or thread != experiment["thread_id"]:
         return [], []
     events, bind = [], []
     for item in due:
@@ -375,6 +377,12 @@ def follow_up_turn(store, eid, *, now=None):
             events.append(f"Owner steering: {guidance['text']}")
         if interrupted:
             events.append(_interruption_line(predecessor))
+        if wakeups.not_started_turn(predecessor):
+            # Only new evidence resumes the thread; the absent turn's prompt is never copied.
+            events.append(
+                f"Research turn {predecessor['id']} was never started as its own turn. Check saved "
+                "state (project_status, the ledger, job_status) before repeating its work."
+            )
         action = _queue(
             store,
             db,

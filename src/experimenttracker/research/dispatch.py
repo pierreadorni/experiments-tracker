@@ -21,6 +21,7 @@ from ..agent_pool import EXPERIMENT_PRIORITY, experiment_owner, role_for_phase
 from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from ..maintenance import blocked
+from . import wakeups
 from .checkpoints import latest_checkpoint
 from .prompt import TurnEnd, with_checkpoint
 
@@ -210,8 +211,12 @@ class ResearchDispatch:
                     expected=expected,
                 )
                 db.execute("UPDATE experiments SET thread_id=? WHERE id=?", (resumed, eid))
-                if experiment["hold_reason"] == "quota_hold":
-                    # Quota admitted this turn, so an earlier quota interruption no longer holds.
+                if experiment["hold_reason"] == "quota_hold" or (
+                    experiment["hold_reason"] == "agent_dispatch_uncertain"
+                    and experiment["error"] == wakeups.NOT_STARTED
+                ):
+                    # Quota admitted this turn, or a proven-absent turn's thread resumed:
+                    # the earlier hold no longer applies.
                     db.execute("UPDATE experiments SET hold_reason=NULL WHERE id=?", (eid,))
                     self.store.emit(db, eid, "state_changed", {"hold_reason": None})
                 self.store.emit(

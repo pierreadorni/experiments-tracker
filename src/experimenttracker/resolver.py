@@ -25,6 +25,7 @@ from . import clock, legacy_archive
 from .codex_client import NeedsAttention
 from .core import action_obligations, job_obligations
 from .execution_settings import ExecutionSettings
+from .research.wakeups import NOT_STARTED
 from .slurm import SubmissionUncertain
 
 QUERY = "squeue+sacct"
@@ -191,7 +192,6 @@ log = logging.getLogger(__name__)
 ABSENT_AFTER_SECONDS = 300  # A readable thread without the turn proves it never started
 UNREADABLE_LIMIT = 6  # Consecutive unreadable thread reads before the owner is asked
 RETRY_SECONDS = (15, 30, 60, 120, 240, 300)
-NOT_STARTED = "turn_not_started"
 # Runtime statuses of a turn that ended without a result.
 RESEARCH_TERMINAL_STATUSES = frozenset({"interrupted", "failed"})
 
@@ -338,8 +338,9 @@ class TurnResolver:
         if continuation and not action["phase"].startswith("discuss:"):
             store.update(exp["id"], hold_reason="agent_continuation", error=NOT_STARTED)
         if action["phase"] == "research":
-            # Proven absence keeps the existing evidence above and waits for owner
-            # inspection; a bounded retry policy arrives separately.
+            # Proven absence keeps the evidence above. The thread is intact, so the
+            # next project or job event resumes it (``wakeups.not_started_turn``);
+            # the absent prompt itself is never replayed.
             store.update(exp["id"], hold_reason="agent_dispatch_uncertain", error=NOT_STARTED)
             store.notify(
                 exp["id"],
