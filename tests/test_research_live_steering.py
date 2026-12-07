@@ -205,3 +205,27 @@ async def test_only_a_declined_research_approval_takes_a_bounded_reason(
             uuid4(), "answer", {"pending_request_id": request_id, "answer": answer, "reason": reason}, eid=eid
         )
     assert "answer" not in store.experiment(eid)["pending_request"]
+
+
+@pytest.mark.asyncio
+async def test_steering_resumes_a_done_turn_rejected_before_its_report_published(
+    runtime, tmp_path, monkeypatch
+):
+    """Older releases settled done before update_report published; steering closes it out."""
+    store, eid, workflow, action = running_setup(runtime, tmp_path, monkeypatch)
+    settled = await complete(workflow, action, turn_end("done"))
+    workflow.agent_pool.settle_row("agent_actions", action["id"])
+    assert (settled["state"], settled["error"]) == (
+        "failed",
+        "research turn end rejected: done needs a published report",
+    )
+    # Without new evidence the saved done result queues nothing, so it cannot loop.
+    assert follow_up_turn(store, eid) is None
+
+    steer(store, eid)
+    follow_up = follow_up_turn(store, eid)
+
+    assert follow_up["state"] == "pending"
+    assert f"Owner steering: {TEXT}" in follow_up["input"]
+    assert "ended done before its report had published" in follow_up["input"]
+    assert steering(store, eid)["state"] == "applied"

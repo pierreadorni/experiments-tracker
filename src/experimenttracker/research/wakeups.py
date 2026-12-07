@@ -156,9 +156,30 @@ def not_started_turn(action):
     return bool(action["state"] == "failed" and action["error"] == NOT_STARTED and action["thread_id"])
 
 
+# A done turn that ended before its queued report finished publishing (fixed in the
+# dispatcher, but saved rows from older releases remain). The turn ended and its
+# result is saved, so new evidence such as owner steering may resume the thread.
+UNPUBLISHED_REPORT = "research turn end rejected: done needs a published report"
+
+
+def unpublished_report_turn(action):
+    """A known, ended done turn rejected only because its report had not published yet."""
+    return bool(
+        action["state"] == "failed"
+        and action["turn_id"]
+        and action["thread_id"]
+        and action["error"] == UNPUBLISHED_REPORT
+    )
+
+
 def settled_answer_predecessor(action, pending):
     """Resume after the old validation race only from an exact, known turn."""
-    if action["state"] == "completed" or interrupted_turn(action) or not_started_turn(action):
+    if (
+        action["state"] == "completed"
+        or interrupted_turn(action)
+        or not_started_turn(action)
+        or unpublished_report_turn(action)
+    ):
         return True
     return bool(
         action["state"] == "failed"

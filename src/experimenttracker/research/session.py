@@ -377,6 +377,12 @@ def follow_up_turn(store, eid, *, now=None):
             events.append(f"Owner steering: {guidance['text']}")
         if interrupted:
             events.append(_interruption_line(predecessor))
+        if wakeups.unpublished_report_turn(predecessor):
+            events.append(
+                f"Research turn {predecessor['id']} ended done before its report had published, so "
+                "the experiment was not closed. Check the saved report and results before repeating "
+                "any work; end done once a report is published."
+            )
         if wakeups.not_started_turn(predecessor):
             # Only new evidence resumes the thread; the absent turn's prompt is never copied.
             events.append(
