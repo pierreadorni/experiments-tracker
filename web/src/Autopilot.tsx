@@ -1,9 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, Pause, Play, Square, FileText, ChevronDown } from 'lucide-react';
 import { RequestError } from './api';
 import { leadId } from './lead';
-import { getProjection, projectKey, send as sendCommand, usePendingCommands } from './relay';
+import {
+  getProjection,
+  onRejection,
+  projectKey,
+  send as sendCommand,
+  usePendingCommands,
+} from './relay';
+import { Spinner } from './Spinner';
 import type { Status } from './types';
+
+// One saved or in-flight command, named so the control that sent it can show its progress.
+const actionOf = (kind: string, fields: Record<string, unknown> = {}) =>
+  kind === 'control' ? `control:${fields.experiment_id}:${fields.control}` : kind;
+const controlVerb: Record<string, [string, string]> = {
+  resume: ['Resume', 'Resuming…'],
+  defer: ['Defer', 'Deferring…'],
+  steer: ['Steer', 'Sending…'],
+  abandon: ['Cancel…', 'Cancelling…'],
+};
 
 type Policy = {
   schema_version: 1;
@@ -202,6 +219,10 @@ export function Autopilot({
   const [text, setText] = useState(''),
     [answerText, setAnswerText] = useState('');
   const [control, setControl] = useState<{ eid: string; operation: string } | null>(null);
+  // The action being sent now, and refusals shown beside the control that caused them.
+  const [sending, setSending] = useState<string | null>(null);
+  const [refusals, setRefusals] = useState<Record<string, string>>({});
+  const controlForm = useRef<HTMLFormElement>(null);
   const [doc, setDoc] = useState<{ name: string; version: number; content: string } | null>(null);
   const refresh = async () => setView(await load());
   useEffect(() => {
@@ -243,21 +264,49 @@ export function Autopilot({
   const capable = !!status?.autopilot?.available && view?.available !== false;
   const target = projectKey('autopilot', projectId);
   const pending = usePendingCommands().filter((c) => c.target === target);
+  const working = (action: string) =>
+    sending === action ||
+    pending.some((c) => c.payload && actionOf(String(c.payload.kind), c.payload) === action);
+  const where = (fields: Record<string, unknown> = {}) =>
+    fields.experiment_id ? String(fields.experiment_id) : 'run';
+  useEffect(
+    () =>
+      onRejection((receipt) => {
+        if (receipt.target !== target) return;
+        const reason = receipt.error || 'The executor refused this command.';
+        setRefusals((r) => ({ ...r, [where(receipt.payload)]: reason }));
+        setNotice('');
+      }),
+    [target],
+  );
+  useEffect(() => {
+    // The form opens below the tapped row; bring it into view and focus it, on phones too.
+    if (!control) return;
+    controlForm.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    controlForm.current?.querySelector('textarea')?.focus({ preventScroll: true });
+  }, [control]);
   const attention = (view?.notices || []).filter((n) => !n.resolved_at);
   const send = async (kind: string, fields: Record<string, unknown> = {}) => {
     setBusy(true);
+    setSending(actionOf(kind, fields));
     setError(null);
+    setRefusals((r) => {
+      const { [where(fields)]: _, ...rest } = r; // eslint-disable-line @typescript-eslint/no-unused-vars
+      return rest;
+    });
     try {
       const result = await sendCommand('autopilot', target, {
         kind,
         expected_revision: run?.revision || 0,
         ...fields,
       });
-      setNotice(
-        result.state === 'applied'
-          ? 'Applied by executor.'
-          : 'Received; waiting for executor to apply.',
-      );
+      // A row control shows its own progress; the panel notice covers run-wide commands.
+      if (kind !== 'control')
+        setNotice(
+          result.state === 'applied'
+            ? 'Applied by executor.'
+            : 'Received; waiting for executor to apply.',
+        );
       await refresh();
       if (['message', 'answer', 'control'].includes(kind))
         setText((current) => (current === fields.text ? '' : current));
@@ -268,11 +317,125 @@ export function Autopilot({
         setReview(false);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Command failed; refresh before retrying');
+      const reason = e instanceof Error ? e.message : 'Command failed; refresh before retrying';
+      if (fields.experiment_id) setRefusals((r) => ({ ...r, [where(fields)]: reason }));
+      else setError(reason);
     } finally {
       setBusy(false);
+      setSending(null);
     }
   };
+  const controlFormFor = (eid: string) => {
+    if (!control || control.eid !== eid) return null;
+    const operation = control.operation;
+    const fields =
+      operation === 'stop' ? {} : { experiment_id: eid, control: operation, text: text.trim() };
+    const action = actionOf(operation === 'stop' ? 'stop' : 'control', fields);
+    // Only resuming needs no explanation; the executor still records one.
+    const optional = operation === 'resume';
+    const title =
+      operation === 'abandon'
+        ? 'Cancel this experiment'
+        : operation === 'stop'
+          ? 'Stop Autopilot'
+          : operation === 'steer'
+            ? 'Steer this experiment'
+            : `${operation === 'resume' ? 'Resume' : 'Defer'} this experiment`;
+    const help =
+      operation === 'abandon'
+        ? 'Stops pending work and requests cancellation of its submitted jobs and active turns. Available results remain; confirmation may wait for remote accounting.'
+        : operation === 'stop'
+          ? 'Holds all new Autopilot work. Submitted jobs keep running.'
+          : operation === 'steer'
+            ? 'Autopilot reads this before the experiment’s next research turn.'
+            : 'Submitted jobs keep running. Researcher pause controls remain separate.';
+    const submit = working(action) ? (
+      <>
+        <Spinner />
+        {operation === 'stop' ? 'Stopping…' : controlVerb[operation]?.[1]}
+      </>
+    ) : operation === 'abandon' ? (
+      'Confirm cancellation'
+    ) : operation === 'steer' ? (
+      'Send steering'
+    ) : (
+      `Confirm ${operation}`
+    );
+    return (
+      <form
+        ref={controlForm}
+        className="autopilot-control"
+        aria-label={title}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send(
+            operation === 'stop' ? 'stop' : 'control',
+            operation === 'stop'
+              ? {}
+              : {
+                  ...fields,
+                  text: fields.text || (optional ? 'Resumed by the researcher' : ''),
+                },
+          );
+        }}
+      >
+        <h4>{title}</h4>
+        <p className="muted small">{help}</p>
+        {operation !== 'stop' && (
+          <label>
+            {operation === 'steer' ? 'Guidance' : optional ? 'Reason (optional)' : 'Reason'}
+            <textarea
+              required={!optional}
+              rows={2}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </label>
+        )}
+        <div className="autopilot-control-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={working(action)}
+            onClick={() => setControl(null)}
+          >
+            Back
+          </button>
+          <button
+            className="primary"
+            disabled={
+              busy || pending.length > 0 || (!optional && operation !== 'stop' && !text.trim())
+            }
+          >
+            {submit}
+          </button>
+        </div>
+      </form>
+    );
+  };
+  const refusal = (key: string) =>
+    refusals[key] ? (
+      <p role="alert" className="autopilot-refusal">
+        {refusals[key]}
+      </p>
+    ) : null;
+  const runButton = (
+    kind: string,
+    idle: string,
+    busyLabel: string,
+    icon: ReactNode,
+    className = 'secondary',
+  ) => (
+    <button
+      className={className}
+      disabled={busy || pending.length > 0}
+      aria-busy={working(kind) || undefined}
+      onClick={() => void send(kind)}
+    >
+      {working(kind) ? <Spinner /> : icon}
+      {working(kind) ? busyLabel : idle}
+    </button>
+  );
   const field = <K extends keyof Policy>(key: K, value: Policy[K]) =>
     setDraft((p) => ({ ...p, [key]: value }));
   const waiting = (reason: string) =>
@@ -693,57 +856,35 @@ export function Autopilot({
                   by Autopilot within this envelope. Fresh subscription permission and verified
                   cluster accounting are still required.
                 </p>
-                <button
-                  className="primary"
-                  disabled={busy || pending.length > 0}
-                  onClick={() => void send('activate')}
-                >
-                  Activate Autopilot
-                </button>
+                {runButton('activate', 'Activate Autopilot', 'Activating…', null, 'primary')}
                 <button className="secondary" onClick={() => setReview(false)}>
                   Keep draft
                 </button>
               </div>
             )}
-            {run.status === 'active' && (
-              <button
-                className="secondary"
-                disabled={busy || pending.length > 0}
-                onClick={() => void send('pause')}
-              >
-                <Pause size={15} />
-                Pause Autopilot
-              </button>
-            )}
-            {run.status === 'paused' && (
-              <button
-                className="primary"
-                disabled={busy || pending.length > 0}
-                onClick={() => void send('resume')}
-              >
-                <Play size={15} />
-                Resume Autopilot
-              </button>
-            )}
+            {run.status === 'active' &&
+              runButton('pause', 'Pause Autopilot', 'Pausing…', <Pause size={15} />)}
+            {run.status === 'paused' &&
+              runButton('resume', 'Resume Autopilot', 'Resuming…', <Play size={15} />, 'primary')}
             {['active', 'paused', 'handoff_ready', 'handoff_incomplete'].includes(run.status) && (
               <button
                 className="secondary"
                 disabled={busy || pending.length > 0}
+                aria-expanded={control?.operation === 'stop'}
                 onClick={() => {
                   setControl({ eid: '', operation: 'stop' });
                   setText('');
                 }}
               >
-                <Square size={15} />
-                Stop Autopilot…
+                {working('stop') ? <Spinner /> : <Square size={15} />}
+                {working('stop') ? 'Stopping…' : 'Stop Autopilot…'}
               </button>
             )}
-            {['handoff_ready', 'handoff_incomplete'].includes(run.status) && (
-              <button className="secondary" disabled={busy} onClick={() => void send('complete')}>
-                Mark researcher review complete
-              </button>
-            )}
+            {['handoff_ready', 'handoff_incomplete'].includes(run.status) &&
+              runButton('complete', 'Mark researcher review complete', 'Saving…', null)}
           </div>
+          {controlFormFor('')}
+          {refusal('run')}
           {['active', 'paused', 'stopped', 'handoff_ready', 'handoff_incomplete'].includes(
             run.status,
           ) && (
@@ -788,7 +929,8 @@ export function Autopilot({
                       className="primary"
                       disabled={busy || pending.length > 0 || !answerText.trim()}
                     >
-                      Send answer
+                      {working('answer') && <Spinner />}
+                      {working('answer') ? 'Sending…' : 'Send answer'}
                     </button>
                   </form>
                 ) : (
@@ -881,7 +1023,8 @@ export function Autopilot({
                         })
                       }
                     >
-                      Save reserve
+                      {working('revise') || working('configure') ? <Spinner /> : null}
+                      {working('revise') || working('configure') ? 'Saving…' : 'Save reserve'}
                     </button>
                     <button
                       disabled={busy || pending.length > 0}
@@ -957,79 +1100,52 @@ export function Autopilot({
                       {e.deferred ? ' · deferred' : ''}
                       {e.rationale ? ` · ${e.rationale}` : ''}
                     </span>
-                    {!['complete', 'cancelled'].includes(e.phase) && (
-                      <div>
-                        <button
-                          className="secondary"
-                          onClick={() => {
-                            setControl({
-                              eid: e.experiment_id,
-                              operation: e.deferred ? 'resume' : 'defer',
-                            });
-                            setText('');
-                          }}
-                        >
-                          {e.deferred ? 'Resume' : 'Defer'}
-                        </button>
-                        <button
-                          className="secondary"
-                          onClick={() => {
-                            setControl({ eid: e.experiment_id, operation: 'steer' });
-                            setText('');
-                          }}
-                        >
-                          Steer
-                        </button>
-                        <button
-                          className="secondary"
-                          onClick={() => {
-                            setControl({ eid: e.experiment_id, operation: 'abandon' });
-                            setText('');
-                          }}
-                        >
-                          Cancel…
-                        </button>
-                      </div>
-                    )}
+                    {!['complete', 'cancelled'].includes(e.phase) &&
+                      (() => {
+                        const inFlight = ['resume', 'defer', 'steer', 'abandon'].find((op) =>
+                          working(
+                            actionOf('control', { experiment_id: e.experiment_id, control: op }),
+                          ),
+                        );
+                        const toggle = e.deferred ? 'resume' : 'defer';
+                        const choose = (operation: string) => {
+                          setControl(
+                            control?.eid === e.experiment_id && control.operation === operation
+                              ? null
+                              : { eid: e.experiment_id, operation },
+                          );
+                          setText('');
+                        };
+                        return inFlight && control?.eid !== e.experiment_id ? (
+                          <span className="autopilot-row-status" role="status">
+                            <Spinner />
+                            {controlVerb[inFlight][1]} waiting for the executor
+                          </span>
+                        ) : (
+                          <div>
+                            {[toggle, 'steer', 'abandon'].map((operation) => (
+                              <button
+                                key={operation}
+                                className="secondary"
+                                disabled={busy || pending.length > 0}
+                                aria-expanded={
+                                  control?.eid === e.experiment_id &&
+                                  control.operation === operation
+                                }
+                                onClick={() => choose(operation)}
+                              >
+                                {controlVerb[operation][0]}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    {controlFormFor(e.experiment_id)}
+                    {refusal(e.experiment_id)}
                   </li>
                 ))}
               </ul>
             </section>
-          )}
-          {control && (
-            <form
-              className="notice"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void send(
-                  control.operation === 'stop' ? 'stop' : 'control',
-                  control.operation === 'stop'
-                    ? {}
-                    : { experiment_id: control.eid, control: control.operation, text },
-                );
-              }}
-            >
-              <h3>
-                {control.operation === 'abandon'
-                  ? 'Cancel linked experiment'
-                  : label(control.operation) + ' Autopilot work'}
-              </h3>
-              <p>
-                {control.operation === 'abandon'
-                  ? 'Cancellation stops pending work and requests cancellation of exact submitted jobs and active turns. Available results remain; confirmation may wait for remote accounting.'
-                  : 'Submitted jobs keep running. Researcher pause controls remain separate.'}
-              </p>
-              <label>
-                Reason
-                <textarea required value={text} onChange={(e) => setText(e.target.value)} />
-              </label>
-              <button className="primary" disabled={busy || pending.length > 0}>
-                Confirm {control.operation === 'abandon' ? 'cancellation' : control.operation}
-              </button>
-              <button type="button" className="secondary" onClick={() => setControl(null)}>
-                Back
-              </button>
-            </form>
           )}
           {!!(view?.documents?.length || view?.downloads?.length) && (
             <section>
@@ -1140,7 +1256,8 @@ export function Autopilot({
                   />
                 </label>
                 <button className="primary" disabled={busy || pending.length > 0 || !text.trim()}>
-                  Send to Autopilot
+                  {working('message') && <Spinner />}
+                  {working('message') ? 'Sending…' : 'Send to Autopilot'}
                 </button>
               </form>
               {!!(view?.messages?.length || view?.responses?.length) && (

@@ -12,6 +12,7 @@ export type Receipt = {
   result: Record<string, any> | null; // eslint-disable-line @typescript-eslint/no-explicit-any
   error: string | null;
   received_at: number;
+  settled_at?: number | null;
 };
 export type PendingCommand = Receipt & { payload?: Record<string, unknown> };
 type Projection<T> = { key: string; revision: number; updated_at: number; document: T };
@@ -33,7 +34,9 @@ export async function loadHost(): Promise<Host> {
 
 const seconds = (value: number) => (value > 1e11 ? value / 1000 : value);
 export async function getProjection<T>(key: string): Promise<Projection<T>> {
-  return api<Projection<T>>(`/api/projections/${encodeURIComponent(key)}`);
+  const found = await api<Projection<T>>(`/api/projections/${encodeURIComponent(key)}`);
+  observed(found);
+  return found;
 }
 export async function listProjections<T>(prefix: string): Promise<Projection<T>[]> {
   const found: Projection<T>[] = [];
@@ -43,6 +46,7 @@ export async function listProjections<T>(prefix: string): Promise<Projection<T>[
       `/api/projections?prefix=${encodeURIComponent(prefix)}&limit=100${before}`,
     );
     const items = result.items || result.projections || [];
+    items.forEach(observed);
     found.push(...items);
     // Only the hosted list pages (newest key first); the local list returns everything.
     if (!result.items || items.length < 100) break;
@@ -69,18 +73,23 @@ const sent = new Map<string, Record<string, unknown>>();
 const ids = new Map<string, string>();
 let pending: PendingCommand[] = [];
 const listeners = new Set<() => void>();
-const rejections = new Set<(receipt: Receipt) => void>();
+const rejections = new Set<(receipt: PendingCommand) => void>();
 const publish = (next: PendingCommand[]) => {
   pending = next;
   listeners.forEach((fn) => fn());
 };
-export const onRejection = (fn: (receipt: Receipt) => void) => {
+export const onRejection = (fn: (receipt: PendingCommand) => void) => {
   rejections.add(fn);
   return () => void rejections.delete(fn);
 };
 export async function refreshPending() {
   const { commands } = await api<{ commands: PendingCommand[] }>('/api/commands?state=pending');
-  publish(commands.map((c) => ({ ...c, payload: c.payload ?? sent.get(c.request_id) })));
+  const listed = new Set(commands.map((c) => c.request_id));
+  publish([
+    ...commands.map((c) => ({ ...c, payload: c.payload ?? sent.get(c.request_id) })),
+    // Applied commands stay until their view catches up; the hosted list no longer has them.
+    ...pending.filter((c) => c.state === 'applied' && !listed.has(c.request_id)),
+  ]);
 }
 export function usePendingCommands() {
   return useSyncExternalStore(
@@ -111,9 +120,32 @@ export function withPending(experiments: Experiment[], commands: PendingCommand[
   });
 }
 
+// The executor sends a receipt before it republishes the target's view, and aggregate views
+// (Autopilot, maintenance) republish on a slower cycle. An applied command therefore stays
+// listed until a view of its target published after the receipt arrives, so a control does
+// not flash back to its old state in between. A view that never changes ends the wait here.
+const SETTLE_SECONDS = 45;
+const drop = (id: string) => publish(pending.filter((c) => c.request_id !== id));
+function observed(projection: Projection<unknown>) {
+  const at = seconds(projection.updated_at);
+  const seen = pending.filter(
+    (c) =>
+      c.state === 'applied' &&
+      c.target === projection.key &&
+      (c.settled_at == null || at >= seconds(c.settled_at)),
+  );
+  if (seen.length) publish(pending.filter((c) => !seen.includes(c)));
+}
 const settle = (receipt: Receipt) => {
-  publish(pending.filter((c) => c.request_id !== receipt.request_id));
-  if (receipt.state === 'rejected') rejections.forEach((fn) => fn(receipt));
+  const own = pending.find((c) => c.request_id === receipt.request_id);
+  const settled = { ...receipt, payload: own?.payload ?? sent.get(receipt.request_id) };
+  if (receipt.state === 'applied' && receipt.target) {
+    publish([...pending.filter((c) => c.request_id !== receipt.request_id), settled]);
+    setTimeout(() => drop(receipt.request_id), SETTLE_SECONDS * 1000);
+    return;
+  }
+  drop(receipt.request_id);
+  if (receipt.state === 'rejected') rejections.forEach((fn) => fn(settled));
 };
 async function watch(id: string) {
   for (let attempt = 0; attempt < 300; attempt++) {
@@ -126,7 +158,7 @@ async function watch(id: string) {
       if (error instanceof RequestError && error.status === 404) break;
     }
   }
-  publish(pending.filter((c) => c.request_id !== id));
+  drop(id);
 }
 
 // The request id is reused while the same command is retried, so a lost response is safe.
@@ -154,6 +186,9 @@ export async function send(
     sent.set(request_id, payload);
     publish([...pending.filter((c) => c.request_id !== request_id), { ...receipt, payload }]);
     void watch(request_id);
+  } else {
+    sent.set(request_id, payload);
+    settle(receipt);
   }
   return receipt;
 }

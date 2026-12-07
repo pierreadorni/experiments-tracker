@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Spinner } from './Spinner';
 import { LoaderCircle, RefreshCw, X } from 'lucide-react';
 import { getProjection, onRejection, send, usePendingCommands } from './relay';
 import { useDialog } from './useDialog';
@@ -61,14 +62,17 @@ export function ExecutorUpdate({
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [queued, setQueued] = useState(false);
+  // The saved install request, until the executor publishes its operation.
+  const [queued, setQueued] = useState<string | null>(null);
+  const queuedRef = useRef<string | null>(null);
+  queuedRef.current = queued;
   const [rejected, setRejected] = useState<string | null>(null);
   const waiting = usePendingCommands().some((c) => c.kind === 'maintenance');
   useEffect(
     () =>
       onRejection((receipt) => {
         if (receipt.kind !== 'maintenance') return;
-        setQueued(false);
+        setQueued(null);
         setRejected(receipt.error || 'The install request was refused.');
       }),
     [],
@@ -82,7 +86,8 @@ export function ExecutorUpdate({
         const next = (await getProjection<MaintenanceStatus>('maintenance')).document;
         if (active) {
           setStatus(next);
-          if (next.operation) setQueued(false);
+          // An earlier, finished operation is not this request's progress.
+          if (next.operation && next.operation.request_id === queuedRef.current) setQueued(null);
           setError('');
         }
       } catch {
@@ -110,7 +115,7 @@ export function ExecutorUpdate({
   const installing = Boolean(
     operation && !['complete', 'failed', 'cancelled'].includes(operation.state),
   );
-  const pending = waiting || queued;
+  const pending = waiting || Boolean(queued);
   const canInstall = Boolean(
     status.available &&
       status.release?.state === 'ready' &&
@@ -171,7 +176,13 @@ export function ExecutorUpdate({
           Installation authorization saved; waiting for the executor to accept it.
         </p>
       )}
-      <button className="primary" disabled={!canInstall || busy} onClick={() => setConfirm(true)}>
+      <button
+        className="primary"
+        disabled={!canInstall || busy}
+        aria-busy={pending || installing || undefined}
+        onClick={() => setConfirm(true)}
+      >
+        {(pending || spinning) && <Spinner />}
         Install update…
       </button>
       {!status.available && (
@@ -226,10 +237,10 @@ export function ExecutorUpdate({
                   setBusy(true);
                   setRejected(null);
                   try {
-                    await send('maintenance', 'maintenance', {
+                    const receipt = await send('maintenance', 'maintenance', {
                       release_id: status.release.commit_id,
                     });
-                    setQueued(true);
+                    setQueued(receipt.request_id);
                     setConfirm(false);
                   } catch (err) {
                     setError(
@@ -242,6 +253,7 @@ export function ExecutorUpdate({
                   }
                 }}
               >
+                {busy && <Spinner />}
                 {busy ? 'Saving authorization…' : 'Authorize installation'}
               </button>
             </div>

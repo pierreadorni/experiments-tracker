@@ -3755,3 +3755,70 @@ progress::-moz-progress-bar {
   border-top: 1px solid var(--line);
   border-bottom: 0;
 }
+
+/* A control whose command is saved but not yet visible in the published view. */
+.button-spinner {
+  animation: update-spin 1.2s linear infinite;
+  flex-shrink: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .button-spinner {
+    animation: none;
+  }
+}
+button[aria-busy='true']:disabled {
+  opacity: 0.75;
+  cursor: progress;
+}
+.autopilot-experiments li > .autopilot-row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 14px;
+}
+.autopilot-control {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised, #fff);
+}
+.autopilot-control h4 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 550;
+}
+.autopilot-control p {
+  margin: 0;
+}
+.autopilot-control label {
+  margin: 14px 0 0;
+}
+.autopilot-control textarea {
+  min-height: 72px;
+  height: 72px;
+}
+.autopilot-control-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.autopilot-refusal {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--danger-background, #f8eae4);
+  color: var(--danger, #a24839);
+  font-size: 14px;
+}
+@media (max-width: 680px) {
+  .autopilot-control-actions > button {
+    flex: 1;
+  }
+}
