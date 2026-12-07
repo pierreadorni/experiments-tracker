@@ -32,6 +32,9 @@ MAX_ERROR = 1800
 # Leave a fifth of the model window for the next wake and its tool results.
 _CONTEXT_THRESHOLD_PERCENT = 80
 _TERMINAL_PHASES = frozenset({"complete", "failed", "cancelled"})
+# update_report only queues a version; the engine loop publishes it after the turn may
+# already have ended. A done turn waits this long for that publication before settling.
+_REPORT_IN_FLIGHT = ("queued", "building", "publishing")
 
 
 def saved_prompt(action):
@@ -42,6 +45,16 @@ def saved_prompt(action):
     if not isinstance(text, str) or not text.strip():
         raise ValueError("a research action requires its saved prompt")
     return text
+
+
+def _ends_done(result):
+    """Whether a raw turn result claims ``done``; anything unparsable is left to settlement."""
+    try:
+        if isinstance(result, str):
+            result = json.loads(result)
+        return isinstance(result, dict) and result.get("status") == "done"
+    except ValueError:
+        return False
 
 
 def _text(value, limit=MAX_ERROR):
@@ -55,6 +68,9 @@ class ResearchDispatch:
     exact saved running action and the raw turn outcome, and the caller owns
     everything after that. Nothing is settled here.
     """
+
+    report_wait_seconds = 600
+    report_poll_seconds = 1.0
 
     def __init__(self, workflow, complete):
         if not callable(complete):
@@ -98,6 +114,33 @@ class ResearchDispatch:
         ):
             return None
         return experiment
+
+    async def _await_report(self, eid, result):
+        """Let a done turn's queued report finish publishing before settlement checks it.
+
+        ``update_report`` only queues a version and the engine loop publishes it, often
+        just after the turn ends. Settling at once would reject the done turn for want
+        of a published report and strand a finished experiment. Only a version already
+        in flight is awaited, so a done turn that never reported still fails at once.
+        """
+        if not _ends_done(result):
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.report_wait_seconds
+        while True:
+            exp = self.store.one("SELECT phase,deleted_at FROM experiments WHERE id=?", (eid,))
+            if exp is None or exp["deleted_at"] is not None or exp["phase"] in _TERMINAL_PHASES:
+                return
+            states = {
+                row["state"]
+                for row in self.store.rows("SELECT state FROM report_versions WHERE experiment_id=?", (eid,))
+            }
+            if "ready" in states or not states & set(_REPORT_IN_FLIGHT):
+                return
+            if loop.time() >= deadline:
+                log.warning("research turn for %s ended done before its report published", eid)
+                return
+            await asyncio.sleep(self.report_poll_seconds)
 
     def _live(self, eid):
         """The saved live experiment that is not paused or held by Autopilot, or None.
@@ -255,6 +298,7 @@ class ResearchDispatch:
                 # The exact turn is confirmed terminal, e.g. interrupted for a quota hold:
                 # settlement records a known failure instead of an uncertain outcome.
                 result = exc
+            await self._await_report(eid, result)
             saved = self.store.one("SELECT * FROM agent_actions WHERE id=?", (action["id"],))
             if saved is None:
                 raise NeedsAttention("saved research action disappeared before completion")

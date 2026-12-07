@@ -438,3 +438,50 @@ async def test_a_fault_after_an_await_never_reaches_a_dispatch(runtime, tmp_path
         assert len(agent.sessions) == 1 and saved["error"]
     else:
         assert agent.sessions == []
+
+
+DONE = {"status": "done", "summary": "reported", "next": "", "integrate": {"value": False, "reason": "toy"}}
+
+
+@pytest.mark.asyncio
+async def test_a_done_turn_waits_for_its_queued_report_to_publish(runtime, tmp_path, monkeypatch):
+    """The engine loop publishes update_report after the turn ends; settlement must see it."""
+    import asyncio
+
+    store, _, _, workflow = runtime
+    _, eid, _, action = research_setup(runtime, tmp_path, monkeypatch)
+    scripted(workflow, ScriptedAgent(result=DONE))
+    version = store.working_report(eid, {"title": "toy"}, str(uuid4()))
+    seen = []
+
+    async def complete(saved, result):
+        seen.append(store.one("SELECT state FROM report_versions WHERE experiment_id=?", (eid,))["state"])
+
+    async def publish():
+        await asyncio.sleep(0.05)
+        store.report_state(eid, version, "ready")
+
+    dispatcher = ResearchDispatch(workflow, complete)
+    dispatcher.report_poll_seconds = 0.01
+    publisher = asyncio.create_task(publish())
+    await run_pass(workflow, dispatcher)
+    await publisher
+
+    assert seen == ["ready"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_a_done_turn_never_waits_without_a_report_in_flight(runtime, tmp_path, monkeypatch, queued):
+    store, _, _, workflow = runtime
+    _, eid, _, action = research_setup(runtime, tmp_path, monkeypatch)
+    scripted(workflow, ScriptedAgent(result=DONE))
+    if queued:
+        store.working_report(eid, {"title": "toy"}, str(uuid4()))
+    completed = []
+    dispatcher = ResearchDispatch(workflow, completion(completed))
+    dispatcher.report_wait_seconds = 0  # a stuck publication gives up instead of hanging
+
+    await run_pass(workflow, dispatcher)
+
+    assert len(completed) == 1
