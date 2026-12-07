@@ -17,6 +17,7 @@ import {
   getProjection,
   listProjections,
   loadStatus,
+  isClaimed,
   onRejection,
   refreshPending,
   send,
@@ -334,8 +335,9 @@ export function App() {
   useEffect(
     () =>
       onRejection((receipt) => {
-        // Conversation messages, deletions and Autopilot controls report their own refusal; a
-        // refused report receipt only leaves the report marked unread.
+        // Conversation messages, deletions, Autopilot and claimed controls report their own
+        // refusal; a refused report receipt only leaves the report marked unread.
+        if (isClaimed(receipt.request_id)) return;
         if (!['discuss', 'delete', 'report_seen', 'autopilot'].includes(receipt.kind))
           setError(receipt.error || `The executor refused the ${receipt.kind} command.`);
       }),
@@ -534,14 +536,12 @@ export function App() {
 
           {page === 'experiments' && exp && (
             <ExperimentDetail
-              act={act}
               answer={answer}
               busy={busy}
               choose={choose}
               compactViews={compactViews}
               conversationOpen={conversationOpen}
               deleting={deleting}
-              error={error}
               exp={exp}
               experiments={experiments}
               focusAttention={focusAttention}

@@ -78,6 +78,11 @@ const publish = (next: PendingCommand[]) => {
   pending = next;
   listeners.forEach((fn) => fn());
 };
+// Commands whose refusal a control shows itself; the page-wide banner skips them.
+const claimed = new Set<string>();
+export const claim = (id: string) => void claimed.add(id);
+export const release = (id: string) => void claimed.delete(id);
+export const isClaimed = (id: string) => claimed.has(id);
 export const onRejection = (fn: (receipt: PendingCommand) => void) => {
   rejections.add(fn);
   return () => void rejections.delete(fn);
@@ -87,10 +92,14 @@ export async function refreshPending() {
   const listed = new Set(commands.map((c) => c.request_id));
   publish([
     ...commands.map((c) => ({ ...c, payload: c.payload ?? sent.get(c.request_id) })),
-    // Applied commands stay until their view catches up; the hosted list no longer has them.
-    ...pending.filter((c) => c.state === 'applied' && !listed.has(c.request_id)),
+    // Applied commands stay until their view catches up, and commands this page watches stay
+    // until their receipt settles: the hosted list drops both before the page has seen why.
+    ...pending.filter(
+      (c) => !listed.has(c.request_id) && (c.state === 'applied' || watching.has(c.request_id)),
+    ),
   ]);
 }
+export const pendingNow = () => pending;
 export function usePendingCommands() {
   return useSyncExternalStore(
     (fn) => (listeners.add(fn), () => void listeners.delete(fn)),
@@ -147,7 +156,16 @@ const settle = (receipt: Receipt) => {
   drop(receipt.request_id);
   if (receipt.state === 'rejected') rejections.forEach((fn) => fn(settled));
 };
+const watching = new Set<string>();
 async function watch(id: string) {
+  watching.add(id);
+  try {
+    await poll(id);
+  } finally {
+    watching.delete(id);
+  }
+}
+async function poll(id: string) {
   for (let attempt = 0; attempt < 300; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     try {
@@ -186,9 +204,7 @@ export async function send(
     sent.set(request_id, payload);
     publish([...pending.filter((c) => c.request_id !== request_id), { ...receipt, payload }]);
     void watch(request_id);
-  } else {
-    sent.set(request_id, payload);
-    settle(receipt);
   }
+  // A command applied by the request itself comes from a host that serves live views.
   return receipt;
 }

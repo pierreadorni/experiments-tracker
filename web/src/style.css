@@ -1069,11 +1069,10 @@ progress::-moz-progress-bar {
   min-height: 36px;
 }
 .decision.needs-you {
-  border: 0;
-  border-left: 3px solid var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   padding: 22px 20px;
   margin: 8px 0 20px;
-  border-radius: 0 8px 8px 0;
+  border-radius: 10px;
   background: var(--hover, #edeee5);
 }
 .decision.needs-you .research-decision-summary {
@@ -3794,6 +3793,9 @@ button[aria-busy='true']:disabled {
 .autopilot-control p {
   margin: 0;
 }
+.autopilot-control p + p {
+  margin-top: 8px;
+}
 .autopilot-control label {
   margin: 14px 0 0;
 }
@@ -3821,4 +3823,16 @@ button[aria-busy='true']:disabled {
   .autopilot-control-actions > button {
     flex: 1;
   }
+}
+
+/* A refusal or failure, shown beside the control that sent the command. */
+.command-error {
+  flex-basis: 100%;
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--danger-background, #f8eae4);
+  color: var(--danger, #a24839);
+  font-size: 14px;
+  line-height: 1.5;
 }

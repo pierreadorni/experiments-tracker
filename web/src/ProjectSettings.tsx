@@ -170,8 +170,8 @@ export function ProjectSettings({
                 <option value="jean-zay">Jean Zay · SSH / rsync</option>
               </select>
               <p className="muted">
-                Agents, code and reports stay on acacia. Existing experiments keep their saved
-                execution machine.
+                Agents, code and reports stay on this executor. Existing experiments keep their
+                saved execution machine.
               </p>
               {execution.context === 'jean-zay' && (
                 <>

@@ -735,8 +735,8 @@ export function Autopilot({
             </label>
           </details>
           {review && (
-            <div className="notice">
-              <strong>Review the saved authority</strong>
+            <div className="autopilot-control" role="group" aria-label="Review the saved authority">
+              <h4>Review the saved authority</h4>
               <p>
                 {draft.subject}: {draft.phase_percent.join(' / ')}% phase shares,{' '}
                 {draft.weekly_gpu_hours} GPU-hours per fixed seven-day window, at most{' '}
@@ -749,22 +749,25 @@ export function Autopilot({
                 enlarge these limits or submit a paper. Saving a draft starts no model work or
                 compute.
               </p>
-              <button
-                type="button"
-                className="primary"
-                disabled={busy || pending.length > 0}
-                onClick={() =>
-                  void send(run && run.status !== 'draft' ? 'revise' : 'configure', {
-                    policy: draft,
-                  })
-                }
-              >
-                {busy
-                  ? 'Saving…'
-                  : run && run.status !== 'draft'
-                    ? 'Save policy revision'
-                    : 'Save draft'}
-              </button>
+              <div className="autopilot-control-actions">
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || pending.length > 0}
+                  onClick={() =>
+                    void send(run && run.status !== 'draft' ? 'revise' : 'configure', {
+                      policy: draft,
+                    })
+                  }
+                >
+                  {busy && <Spinner />}
+                  {busy
+                    ? 'Saving…'
+                    : run && run.status !== 'draft'
+                      ? 'Save policy revision'
+                      : 'Save draft'}
+                </button>
+              </div>
             </div>
           )}
           <div className="autopilot-actions">
@@ -848,7 +851,8 @@ export function Autopilot({
               </button>
             )}
             {run.status === 'draft' && review && (
-              <div className="notice">
+              <div className="autopilot-control" role="group" aria-label="Activate Autopilot">
+                <h4>Activate Autopilot</h4>
                 <p>
                   Authorize autonomous research within <strong>{policy.scope}</strong>, up to{' '}
                   {policy.weekly_gpu_hours} GPU-hours/week and {policy.max_open_experiments} open
@@ -856,10 +860,12 @@ export function Autopilot({
                   by Autopilot within this envelope. Fresh subscription permission and verified
                   cluster accounting are still required.
                 </p>
-                {runButton('activate', 'Activate Autopilot', 'Activating…', null, 'primary')}
-                <button className="secondary" onClick={() => setReview(false)}>
-                  Keep draft
-                </button>
+                <div className="autopilot-control-actions">
+                  <button className="secondary" onClick={() => setReview(false)}>
+                    Keep draft
+                  </button>
+                  {runButton('activate', 'Activate Autopilot', 'Activating…', null, 'primary')}
+                </div>
               </div>
             )}
             {run.status === 'active' &&

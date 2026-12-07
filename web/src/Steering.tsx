@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { Experiment } from './types';
+import { CommandError, CommandLabel } from './Spinner';
+import type { CommandState } from './useCommand';
 
 /** The executor bounds contract-4 steering and decline reasons to 1000 UTF-8 bytes. */
 export const MAX_GUIDANCE_BYTES = 1000;
@@ -43,13 +45,17 @@ export function SteerAgent({
   busy,
   available,
   queued,
+  state = 'idle',
+  error = null,
   onSend,
 }: {
   exp: Experiment;
   busy: boolean;
   available: boolean;
   queued: boolean;
-  onSend: (text: string) => Promise<boolean>;
+  state?: CommandState;
+  error?: string | null;
+  onSend: (text: string, applied: () => void) => Promise<boolean>;
 }) {
   const [text, setText] = useState('');
   const bytes = guidanceBytes(text);
@@ -78,9 +84,8 @@ export function SteerAgent({
           event.preventDefault();
           const value = text.trim();
           if (!value || bytes > MAX_GUIDANCE_BYTES) return;
-          void onSend(value).then((saved) => {
-            if (saved) setText('');
-          });
+          // The message stays until the executor applies it, so a refusal never loses it.
+          void onSend(value, () => setText((current) => (current.trim() === value ? '' : current)));
         }}
       >
         <label htmlFor={`steering-${exp.id}`}>Message to the agent</label>
@@ -90,6 +95,7 @@ export function SteerAgent({
           onChange={(event) => setText(event.target.value)}
           required
           rows={3}
+          readOnly={state !== 'idle'}
           disabled={!available}
           placeholder="For example: run the new jobs on Jean Zay and copy the earlier checkpoints there first."
         />
@@ -103,10 +109,19 @@ export function SteerAgent({
         </p>
         <button
           className="primary"
-          disabled={busy || !available || !text.trim() || bytes > MAX_GUIDANCE_BYTES}
+          disabled={
+            busy || state !== 'idle' || !available || !text.trim() || bytes > MAX_GUIDANCE_BYTES
+          }
         >
-          Send to the agent <ArrowRight size={16} />
+          <CommandLabel
+            state={state}
+            idle="Send to the agent"
+            sending="Sending…"
+            waiting="Waiting for the executor…"
+          />
+          {state === 'idle' && <ArrowRight size={16} />}
         </button>
+        <CommandError message={error} />
       </form>
     </section>
   );
@@ -114,10 +129,12 @@ export function SteerAgent({
 
 export function DeclineWithReason({
   busy,
+  sending = false,
   available,
   onDecline,
 }: {
   busy: boolean;
+  sending?: boolean;
   available: boolean;
   onDecline: (reason: string) => Promise<boolean>;
 }) {
@@ -156,7 +173,11 @@ export function DeclineWithReason({
             })
           }
         >
-          Decline with reason
+          <CommandLabel
+            state={sending ? 'sending' : 'idle'}
+            idle="Decline with reason"
+            sending="Declining…"
+          />
         </button>
         <button
           type="button"

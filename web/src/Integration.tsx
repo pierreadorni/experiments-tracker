@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowRight, Check, GitMerge, Undo2 } from 'lucide-react';
 import type { Experiment, Status } from './types';
+import { CommandError, Spinner } from './Spinner';
 import {
   approvalBlockedReason,
   approvalIdentity,
@@ -41,6 +42,8 @@ export function BranchIntegration({
   status,
   busy,
   error,
+  flagSending = false,
+  flagError = null,
   onIntegrate,
   onRevert,
   onApprove,
@@ -50,6 +53,8 @@ export function BranchIntegration({
   status: Status | null;
   busy: boolean;
   error: string | null;
+  flagSending?: boolean;
+  flagError?: string | null;
   onIntegrate: (reason?: string) => Promise<boolean>;
   onRevert: () => Promise<boolean>;
   onApprove: (approval: IntegrationApproval) => Promise<boolean>;
@@ -114,13 +119,15 @@ export function BranchIntegration({
         <button
           className="text-button"
           aria-pressed={flagged}
-          disabled={busy || Boolean(flagReason)}
+          disabled={busy || flagSending || Boolean(flagReason)}
           title={flagReason || 'Block future integration of this branch'}
           onClick={() => void onDontMerge(!flagged)}
         >
+          {flagSending && <Spinner />}
           {flagged ? 'Don’t merge · on' : 'Don’t merge'}
         </button>
       </div>
+      <CommandError message={flagError} />
       <p className="muted small">
         Merging is queued and waits for completion, the project check and the executor.
       </p>
@@ -228,8 +235,9 @@ function IntegrationDialog({
             disabled={saving || (mode === 'approve' && !approval)}
             onClick={submit}
           >
+            {saving && <Spinner />}
             {saving ? 'Saving request…' : copy.confirm}
-            <ArrowRight size={16} />
+            {!saving && <ArrowRight size={16} />}
           </button>
         </div>
       </section>

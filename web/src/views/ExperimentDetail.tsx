@@ -12,7 +12,9 @@ import { Report } from '../Report';
 import { ResearchProgress } from '../ResearchProgress';
 import { Select } from '../Select';
 import { DeclineWithReason, SteerAgent } from '../Steering';
-import { experimentKey, send } from '../relay';
+import { experimentKey } from '../relay';
+import { CommandError, CommandLabel } from '../Spinner';
+import { useCommand, type CommandState } from '../useCommand';
 import { downloadEvidenceBundle } from '../evidence';
 import { date, experimentTitle, pretty, researchRequestQuestion, terminal } from '../format';
 import { holdExplanation, holdGuidance, holdTitle } from '../holds';
@@ -40,14 +42,12 @@ import type { ViewProps } from './props';
 export function ExperimentDetail(
   props: Pick<
     ViewProps,
-    | 'act'
     | 'answer'
     | 'busy'
     | 'choose'
     | 'compactViews'
     | 'conversationOpen'
     | 'deleting'
-    | 'error'
     | 'experiments'
     | 'focusAttention'
     | 'markReportSeen'
@@ -72,14 +72,12 @@ export function ExperimentDetail(
   > & { exp: Experiment },
 ) {
   const {
-    act,
     answer,
     busy,
     choose,
     compactViews,
     conversationOpen,
     deleting,
-    error,
     exp,
     experiments,
     focusAttention,
@@ -104,6 +102,21 @@ export function ExperimentDetail(
     theme,
   } = props;
   const [titleDraft, setTitleDraft] = useState<{ id: string; value: string } | null>(null);
+  // Each control keeps its own progress and refusal; actions are scoped to this experiment.
+  const cmd = useCommand();
+  const key = experimentKey(exp.id);
+  const k = (action: string) => `${exp.id}:${action}`;
+  const command = (
+    action: string,
+    kind: string,
+    payload: Record<string, unknown> = {},
+    onApplied?: () => void,
+  ) => cmd.run(k(action), kind, key, payload, { after: reload, onApplied });
+  // A command saved by an earlier visit (or another tab) still shows as waiting.
+  const shown = (action: string, saved: boolean): CommandState =>
+    cmd.state(k(action)) === 'idle' && saved ? 'waiting' : cmd.state(k(action));
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const editingTitle = titleDraft?.id === exp.id ? titleDraft : null;
   const titlePending = exp.pending_commands?.some((command) => command.kind === 'edit_title');
@@ -124,6 +137,15 @@ export function ExperimentDetail(
     !pendingRequest.answer &&
     !answerPending &&
     !orchestratorRequest;
+  const answerActions = [
+    'answer:accept',
+    'answer:decline',
+    'answer:cancel',
+    'answer:reason',
+    'answer:text',
+  ];
+  const answering = answerActions.some((a) => cmd.busy(k(a)));
+  const answerError = answerActions.map((a) => cmd.error(k(a))).find(Boolean) || null;
   const attention = exp.attention;
   const holdNeedsYou = attention?.needs_you?.kind === 'hold';
   const reportVersion = reportOptions.find((r) => r.id === report?.id)?.version;
@@ -139,6 +161,10 @@ export function ExperimentDetail(
     setFocusAttention(null);
   }, [focusAttention, exp.id, setFocusAttention]);
   // Owner attention commands show their own pending state where they were made.
+  const savedAction = (...actions: string[]) =>
+    Boolean(exp.pending_commands?.some((c) => c.action && actions.includes(c.action)));
+  const agentState = shown('agent', savedAction('pause_agent', 'resume_agent'));
+  const computeState = shown('compute', savedAction('pause_new_compute', 'resume_new_compute'));
   const waitingCommands = (exp.pending_commands || []).filter(
     (c) => !['report_seen', 'notifications', 'attention_ack'].includes(c.kind),
   );
@@ -232,14 +258,11 @@ export function ExperimentDetail(
             onSubmit={async (event) => {
               event.preventDefault();
               const title = editingTitle.value.trim();
-              if (!title || busy || titlePending) return;
-              const saved = await act(async () => {
-                await send('edit_title', experimentKey(exp.id), { title });
-              });
-              if (saved) closeTitleEditor();
+              if (!title || cmd.busy(k('title')) || titlePending) return;
+              if (await command('title', 'edit_title', { title })) closeTitleEditor();
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Escape' && !busy) closeTitleEditor();
+              if (event.key === 'Escape' && !cmd.busy(k('title'))) closeTitleEditor();
             }}
           >
             <label htmlFor="experiment-title">Experiment title</label>
@@ -251,24 +274,25 @@ export function ExperimentDetail(
               value={editingTitle.value}
               onFocus={(event) => event.currentTarget.select()}
               onChange={(event) => setTitleDraft({ id: exp.id, value: event.target.value })}
-              disabled={busy}
+              disabled={cmd.busy(k('title'))}
             />
             <div className="title-editor-buttons">
               <button
                 type="button"
                 className="text-button"
                 onClick={closeTitleEditor}
-                disabled={busy}
+                disabled={cmd.busy(k('title'))}
               >
                 Cancel
               </button>
               <button
                 className="primary"
-                disabled={!editingTitle.value.trim() || busy || titlePending}
+                disabled={!editingTitle.value.trim() || cmd.busy(k('title')) || titlePending}
               >
-                Save title
+                <CommandLabel state={cmd.state(k('title'))} idle="Save title" sending="Saving…" />
               </button>
             </div>
+            <CommandError message={cmd.error(k('title'))} />
           </form>
         )}
         <div className="detail-meta">
@@ -283,7 +307,7 @@ export function ExperimentDetail(
         {experimentTitle(exp) !== exp.brief && (
           <Description key={`description:${exp.id}`} text={exp.brief} />
         )}
-        <MuteExperiment key={`mute:${exp.id}`} exp={exp} act={act} busy={busy} />
+        <MuteExperiment key={`mute:${exp.id}`} exp={exp} reload={reload} />
       </div>
       {exp.reference_experiment_id && (
         <p className="reference-link">
@@ -348,11 +372,12 @@ export function ExperimentDetail(
                                         : 'Answer delivery',
               )
               .join(' · ')}
-            . Saved on the gateway; acacia has not applied these commands yet.
+            . Saved; {status?.executor_id || 'the executor'} has not applied{' '}
+            {waitingCommands.length === 1 ? 'it' : 'them'} yet.
           </span>
         </section>
       )}
-      <NeedsYouNotice exp={exp} act={act} busy={busy} />
+      <NeedsYouNotice key={`needs:${exp.id}`} exp={exp} reload={reload} />
       {exp.hold_reason && !holdNeedsYou && (
         <div className="notice warning" role="status">
           <strong>{holdTitle(exp.hold_reason)}</strong>
@@ -365,30 +390,17 @@ export function ExperimentDetail(
         exp={exp}
         status={status}
         busy={busy}
-        error={error}
-        onIntegrate={(reason) =>
-          act(async () => {
-            await send('integrate', experimentKey(exp.id), reason ? { reason } : {});
-          })
+        error={
+          cmd.error(k('integrate')) || cmd.error(k('revert')) || cmd.error(k('approve')) || null
         }
-        onRevert={() =>
-          act(async () => {
-            await send('revert_integration', experimentKey(exp.id), {});
-          })
-        }
+        flagSending={cmd.state(k('dont_merge')) === 'sending'}
+        flagError={cmd.error(k('dont_merge'))}
+        onIntegrate={(reason) => command('integrate', 'integrate', reason ? { reason } : {})}
+        onRevert={() => command('revert', 'revert_integration', {})}
         onApprove={(approval) =>
-          act(async () => {
-            await send('approve_integration', experimentKey(exp.id), {
-              action: 'approve',
-              ...approval,
-            });
-          })
+          command('approve', 'approve_integration', { action: 'approve', ...approval })
         }
-        onDontMerge={(value) =>
-          act(async () => {
-            await send('dont_merge', experimentKey(exp.id), { value });
-          })
-        }
+        onDontMerge={(value) => command('dont_merge', 'dont_merge', { value })}
       />
       <div
         className={`experiment-workspace ${conversationOpen && exp.phase === 'complete' ? 'with-conversation' : ''}`}
@@ -461,12 +473,11 @@ export function ExperimentDetail(
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void act(async () => {
-                      await send('answer', experimentKey(exp.id), {
-                        pending_request_id: pendingRequest.id,
-                        answer,
-                      });
-                      setAnswer('');
+                    void command('answer:text', 'answer', {
+                      pending_request_id: pendingRequest.id,
+                      answer,
+                    }).then((saved) => {
+                      if (saved) setAnswer('');
                     });
                   }}
                 >
@@ -477,34 +488,41 @@ export function ExperimentDetail(
                   </label>
                   {exp.contract?.execution_contract === 4 && approvalRequest ? (
                     <div className="plan-actions">
-                      {(['accept', 'decline', 'cancel'] as const).map((decision) => (
+                      {(
+                        [
+                          ['accept', 'Accept', 'Accepting…'],
+                          ['decline', 'Decline', 'Declining…'],
+                          ['cancel', 'Cancel request', 'Cancelling…'],
+                        ] as const
+                      ).map(([decision, idle, sending]) => (
                         <button
                           className={decision === 'accept' ? 'primary' : undefined}
                           type="button"
                           key={decision}
-                          disabled={busy}
+                          disabled={answering}
                           onClick={() =>
-                            void act(async () => {
-                              await send('answer', experimentKey(exp.id), {
-                                pending_request_id: pendingRequest.id,
-                                answer: decision,
-                              });
+                            void command(`answer:${decision}`, 'answer', {
+                              pending_request_id: pendingRequest.id,
+                              answer: decision,
                             })
                           }
                         >
-                          {decision[0].toUpperCase() + decision.slice(1)}
+                          <CommandLabel
+                            state={cmd.state(k(`answer:${decision}`))}
+                            idle={idle}
+                            sending={sending}
+                          />
                         </button>
                       ))}
                       <DeclineWithReason
-                        busy={busy}
+                        busy={answering}
+                        sending={cmd.busy(k('answer:reason'))}
                         available={Boolean(status?.research_steering)}
                         onDecline={(reason) =>
-                          act(async () => {
-                            await send('answer', experimentKey(exp.id), {
-                              pending_request_id: pendingRequest.id,
-                              answer: 'decline',
-                              reason,
-                            });
+                          command('answer:reason', 'answer', {
+                            pending_request_id: pendingRequest.id,
+                            answer: 'decline',
+                            reason,
                           })
                         }
                       />
@@ -517,13 +535,18 @@ export function ExperimentDetail(
                         onChange={(e) => setAnswer(e.target.value)}
                         required
                       />
-                      <button className="primary" disabled={busy}>
-                        Send answer
+                      <button className="primary" disabled={answering}>
+                        <CommandLabel
+                          state={cmd.state(k('answer:text'))}
+                          idle="Send answer"
+                          sending="Sending…"
+                        />
                       </button>
                     </>
                   )}
                 </form>
               )}
+              <CommandError message={answerError} />
             </section>
           )}
           <div className="tabbar">
@@ -620,33 +643,42 @@ export function ExperimentDetail(
                     {!terminal.includes(exp.phase) && (
                       <>
                         <button
-                          disabled={busy || !stageExecutionAvailable}
+                          disabled={agentState !== 'idle' || !stageExecutionAvailable}
                           onClick={() =>
-                            void act(async () => {
-                              await send('action', experimentKey(exp.id), {
-                                action: exp.pause_agent ? 'resume_agent' : 'pause_agent',
-                              });
+                            void command('agent', 'action', {
+                              action: exp.pause_agent ? 'resume_agent' : 'pause_agent',
                             })
                           }
                         >
-                          {exp.pause_agent ? <Play size={16} /> : <Pause size={16} />}
-                          {exp.pause_agent ? 'Resume agent work' : 'Pause agent work'}
+                          <CommandLabel
+                            state={agentState}
+                            icon={exp.pause_agent ? <Play size={16} /> : <Pause size={16} />}
+                            idle={exp.pause_agent ? 'Resume agent work' : 'Pause agent work'}
+                            sending={
+                              exp.pause_agent ? 'Resuming agent work…' : 'Pausing agent work…'
+                            }
+                          />
                         </button>
                         <button
-                          disabled={busy || !stageExecutionAvailable}
+                          disabled={computeState !== 'idle' || !stageExecutionAvailable}
                           onClick={() =>
-                            void act(async () => {
-                              await send('action', experimentKey(exp.id), {
-                                action: exp.pause_compute
-                                  ? 'resume_new_compute'
-                                  : 'pause_new_compute',
-                              });
+                            void command('compute', 'action', {
+                              action: exp.pause_compute
+                                ? 'resume_new_compute'
+                                : 'pause_new_compute',
                             })
                           }
                         >
-                          {exp.pause_compute ? <Play size={16} /> : <Pause size={16} />}
-                          {exp.pause_compute ? 'Resume new compute' : 'Pause new compute'}
+                          <CommandLabel
+                            state={computeState}
+                            icon={exp.pause_compute ? <Play size={16} /> : <Pause size={16} />}
+                            idle={exp.pause_compute ? 'Resume new compute' : 'Pause new compute'}
+                            sending={
+                              exp.pause_compute ? 'Resuming new compute…' : 'Pausing new compute…'
+                            }
+                          />
                         </button>
+                        <CommandError message={cmd.error(k('agent')) || cmd.error(k('compute'))} />
                         <small>
                           Running scheduler jobs keep going. These controls never cancel a job.
                         </small>
@@ -667,18 +699,33 @@ export function ExperimentDetail(
                   {exp.phase === 'complete' && (
                     <button
                       className="text-button"
-                      disabled={busy}
-                      onClick={() => void act(() => downloadEvidenceBundle(exp))}
+                      disabled={downloading}
+                      onClick={async () => {
+                        setDownloading(true);
+                        setDownloadError(null);
+                        try {
+                          await downloadEvidenceBundle(exp);
+                        } catch (e) {
+                          setDownloadError(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setDownloading(false);
+                        }
+                      }}
                     >
-                      <Download size={17} />
-                      {busy
-                        ? 'Checking files…'
-                        : exp.contract.execution_contract === 3
-                          ? 'Download results'
-                          : 'Download evidence bundle'}
+                      <CommandLabel
+                        state={downloading ? 'sending' : 'idle'}
+                        icon={<Download size={17} />}
+                        idle={
+                          exp.contract.execution_contract === 3
+                            ? 'Download results'
+                            : 'Download evidence bundle'
+                        }
+                        sending="Checking files…"
+                      />
                     </button>
                   )}
                 </div>
+                <CommandError message={downloadError} />
                 <p className="muted">
                   {exp.contract.execution_contract === 3 ? (
                     'Small displayed results and files are retained here. Downloads contain published objects and task context.'
@@ -809,10 +856,11 @@ export function ExperimentDetail(
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void act(async () => {
-                      await send('note', experimentKey(exp.id), { text: note });
-                      setNote('');
-                    });
+                    const text = note;
+                    // The draft stays until the note is applied, so a refusal never loses it.
+                    void command('note', 'note', { text }, () =>
+                      setNote((current) => (current === text ? '' : current)),
+                    );
                   }}
                 >
                   <label htmlFor="note">Add a note</label>
@@ -822,11 +870,24 @@ export function ExperimentDetail(
                     onChange={(e) => setNote(e.target.value)}
                     maxLength={10000}
                     required
+                    readOnly={cmd.busy(k('note'))}
                     placeholder="An observation, question, or reminder…"
                   />
-                  <button className="primary" disabled={busy || !note.trim()}>
-                    Save note <Plus size={16} />
+                  <button className="primary" disabled={cmd.busy(k('note')) || !note.trim()}>
+                    <CommandLabel
+                      state={cmd.state(k('note'))}
+                      idle="Save note"
+                      sending="Saving…"
+                      waiting="Saving note…"
+                    />
+                    {!cmd.busy(k('note')) && <Plus size={16} />}
                   </button>
+                  {cmd.state(k('note')) === 'waiting' && (
+                    <p className="muted small" role="status">
+                      Saved. The note appears above once the executor applies it.
+                    </p>
+                  )}
+                  <CommandError message={cmd.error(k('note'))} />
                 </form>
               </section>
             )}
@@ -838,13 +899,13 @@ export function ExperimentDetail(
               <SteerAgent
                 key={`steer:${exp.id}`}
                 exp={exp}
-                busy={busy}
+                busy={false}
                 available={Boolean(status?.research_steering)}
                 queued={Boolean(exp.pending_commands?.some((c) => c.kind === 'steer'))}
-                onSend={(text) =>
-                  act(async () => {
-                    await send('steer', experimentKey(exp.id), { text, mode: 'later' });
-                  })
+                state={cmd.state(k('steer'))}
+                error={cmd.error(k('steer'))}
+                onSend={(text, applied) =>
+                  command('steer', 'steer', { text, mode: 'later' }, applied)
                 }
               />
             )}

@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { getProjection, projectKey, reportKey, send as sendCommand } from './relay';
+import { getProjection, projectKey, reportKey, usePendingCommands } from './relay';
+import { CommandError, CommandLabel } from './Spinner';
+import { useCommand } from './useCommand';
 import { Select } from './Select';
 import { ResearchMemory, type SavedIdea } from './ResearchMemory';
 import type { Experiment } from './types';
@@ -83,11 +85,12 @@ export function ProjectKnowledge({
   const [view, setView] = useState<'report' | 'ideas' | 'conversation'>('report');
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [version, setVersion] = useState('');
   const [older, setOlder] = useState<Report | null>(null);
+  const [weeklyDraft, setWeeklyDraft] = useState(false);
+  const [lastRemoval, setLastRemoval] = useState<string | null>(null);
   const key = projectKey('knowledge', projectId);
   const refresh = async () => setMemory((await getProjection<Memory>(key)).document);
   useEffect(() => {
@@ -125,27 +128,32 @@ export function ProjectKnowledge({
       active = false;
     };
   }, [projectId, version]);
-  const send = async (kind: string, extra: Record<string, unknown> = {}) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await sendCommand('knowledge', projectKey('knowledge', projectId), {
+  // Each control shows its own progress and refusal until the executor publishes the result.
+  const cmd = useCommand();
+  const send = (kind: string, extra: Record<string, unknown> = {}, onApplied?: () => void) => {
+    const action = kind === 'dismiss_idea' ? `dismiss:${extra.experiment_id}:${extra.text}` : kind;
+    if (kind === 'dismiss_idea') setLastRemoval(action);
+    return cmd.run(
+      action,
+      'knowledge',
+      key,
+      {
         kind,
         ...(model ? { model } : {}),
         ...(effort ? { reasoning_effort: effort } : {}),
         ...extra,
-      });
-      if (kind === 'chat') setText('');
-      if (kind === 'synthesize') setVersion('');
-      await refresh();
-      return true;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to save project command');
-      return false;
-    } finally {
-      setBusy(false);
-    }
+      },
+      { after: refresh, onApplied },
+    );
   };
+  // Idea removals saved but not yet published already leave the list.
+  const removing = usePendingCommands()
+    .filter((c) => c.target === key && c.payload?.kind === 'dismiss_idea')
+    .map((c) => ({
+      experiment_id: String(c.payload?.experiment_id),
+      text: String(c.payload?.text),
+    }));
+  const removalError = lastRemoval ? cmd.error(lastRemoval) : null;
   const working = memory?.messages.some(
     (m) => m.kind === 'synthesize' && !['completed', 'failed'].includes(m.state),
   );
@@ -285,20 +293,38 @@ export function ProjectKnowledge({
             </div>
             <button
               className="primary"
-              disabled={busy || working || !memory?.summaries.length}
-              onClick={() => void send('synthesize')}
+              disabled={cmd.busy('synthesize') || working || !memory?.summaries.length}
+              title={memory?.summaries.length ? undefined : 'Finish an experiment first'}
+              onClick={() =>
+                void send('synthesize').then((saved) => {
+                  if (saved) setVersion('');
+                })
+              }
             >
-              {working ? 'Update in progress…' : 'Update report'}
+              <CommandLabel
+                state={working ? 'waiting' : cmd.state('synthesize')}
+                idle="Update report"
+                sending="Requesting update…"
+                waiting="Update in progress…"
+              />
             </button>
           </div>
+          <CommandError message={cmd.error('synthesize') || cmd.error('schedule')} />
           <div className="memory-toolbar memory-report-controls">
             <label className="memory-schedule">
               <input
                 type="checkbox"
                 role="switch"
-                checked={!autopilotActive && (memory?.weekly ?? false)}
-                disabled={busy || !memory || autopilotActive}
-                onChange={(e) => void send('schedule', { weekly: e.target.checked })}
+                checked={
+                  !autopilotActive &&
+                  (cmd.busy('schedule') ? weeklyDraft : (memory?.weekly ?? false))
+                }
+                disabled={cmd.busy('schedule') || !memory || autopilotActive}
+                onChange={(e) => {
+                  // The switch moves at once; it settles to the published value afterwards.
+                  setWeeklyDraft(e.target.checked);
+                  void send('schedule', { weekly: e.target.checked });
+                }}
               />
               {autopilotActive
                 ? 'Weekly reports managed by Autopilot'
@@ -429,6 +455,7 @@ export function ProjectKnowledge({
       )}
       {view === 'ideas' && (
         <>
+          {removalError && <CommandError message={removalError} />}
           {memory?.messages
             .filter((m) => m.kind === 'dismiss_idea' && m.state === 'failed')
             .map((m) => (
@@ -451,8 +478,9 @@ export function ProjectKnowledge({
               ...(memory?.messages || [])
                 .filter((m) => m.kind === 'dismiss_idea' && m.state !== 'failed' && m.experiment_id)
                 .map((m) => ({ experiment_id: m.experiment_id!, text: m.text })),
+              ...removing,
             ]}
-            busy={busy || !memory}
+            busy={!memory}
             open={open}
             useIdea={useIdea}
             remove={({ experiment_id, text }) => send('dismiss_idea', { experiment_id, text })}
@@ -487,13 +515,18 @@ export function ProjectKnowledge({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void send('chat', { text });
+              const sent = text;
+              // The message stays in the box until it is applied, so a refusal never loses it.
+              void send('chat', { text: sent }, () =>
+                setText((current) => (current === sent ? '' : current)),
+              );
             }}
           >
             <label className="memory-compose">
               Project message
               <textarea
                 value={text}
+                readOnly={cmd.busy('chat')}
                 maxLength={8000}
                 rows={3}
                 onChange={(e) => setText(e.target.value)}
@@ -535,10 +568,11 @@ export function ProjectKnowledge({
                   />
                 </div>
               </div>
-              <button className="primary" disabled={busy || !text.trim()}>
-                Send
+              <button className="primary" disabled={cmd.busy('chat') || !text.trim()}>
+                <CommandLabel state={cmd.state('chat')} idle="Send" sending="Sending…" />
               </button>
             </div>
+            <CommandError message={cmd.error('chat')} />
           </form>
         </section>
       )}

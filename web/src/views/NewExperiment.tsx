@@ -173,7 +173,7 @@ export function NewExperiment(
               {currentProject?.execution?.context === 'jean-zay'
                 ? `Jean Zay · checked every ${currentProject.execution.poll_seconds / 60} minutes`
                 : 'Acacia'}
-              . Agents and results stay on acacia.
+              . Agents and results stay on {status?.executor_id || 'this executor'}.
             </p>
             <label>Working folder</label>
             <Select

@@ -1,14 +1,17 @@
 import { AttentionDot } from './AttentionMarks';
 import { attentionHeading, pendingAcknowledgement, pendingMute } from './attention';
 import { holdExplanation, holdGuidance, holdTitle } from './holds';
-import { experimentKey, send, usePendingCommands } from './relay';
+import { experimentKey, usePendingCommands } from './relay';
+import { CommandError, CommandLabel } from './Spinner';
+import { useCommand } from './useCommand';
 import type { Experiment } from './types';
 
-type Act = (fn: () => Promise<void>) => Promise<boolean>;
-
 // Synced on every device: a muted experiment never pushes, but its dots still show.
-export function MuteExperiment({ exp, act, busy }: { exp: Experiment; act: Act; busy: boolean }) {
+type Reload = () => Promise<void>;
+
+export function MuteExperiment({ exp, reload }: { exp: Experiment; reload: Reload }) {
   const queued = pendingMute(usePendingCommands(), exp.id);
+  const cmd = useCommand();
   if (!exp.attention) return null;
   const muted = queued ?? exp.attention.muted;
   const hint = `mute-hint-${exp.id}`;
@@ -19,13 +22,19 @@ export function MuteExperiment({ exp, act, busy }: { exp: Experiment; act: Act; 
           type="checkbox"
           role="switch"
           checked={muted}
-          disabled={busy || queued !== null}
+          disabled={cmd.busy('mute') || queued !== null}
           aria-describedby={hint}
           onChange={(event) => {
             const next = event.target.checked;
-            void act(async () => {
-              await send('notifications', experimentKey(exp.id), { muted: next });
-            });
+            void cmd.run(
+              'mute',
+              'notifications',
+              experimentKey(exp.id),
+              { muted: next },
+              {
+                after: reload,
+              },
+            );
           }}
         />
         Mute notifications
@@ -37,14 +46,16 @@ export function MuteExperiment({ exp, act, busy }: { exp: Experiment; act: Act; 
             ? 'No push about this experiment on any device. Its dots still show here.'
             : 'Devices that allow notifications are told when it needs you or a report is ready.'}
       </span>
+      <CommandError message={cmd.error('mute')} />
     </div>
   );
 }
 
 // The needs-you item the decision panel does not already show: a turn waiting for the owner,
 // a plan review, a stop or a refused command. Stops and refusals can be acknowledged.
-export function NeedsYouNotice({ exp, act, busy }: { exp: Experiment; act: Act; busy: boolean }) {
+export function NeedsYouNotice({ exp, reload }: { exp: Experiment; reload: Reload }) {
   const pending = usePendingCommands();
+  const cmd = useCommand();
   const item = exp.attention?.needs_you;
   if (!item || item.kind === 'question' || item.kind === 'approval') return null;
   const acknowledging = pendingAcknowledgement(pending, exp.id, item.id);
@@ -86,14 +97,27 @@ export function NeedsYouNotice({ exp, act, busy }: { exp: Experiment; act: Act; 
               <button
                 type="button"
                 className="secondary"
-                disabled={busy || acknowledging}
+                disabled={cmd.busy('ack') || acknowledging}
                 onClick={() =>
-                  void act(async () => {
-                    await send('attention_ack', experimentKey(exp.id), { id: item.id });
-                  })
+                  void cmd.run(
+                    'ack',
+                    'attention_ack',
+                    experimentKey(exp.id),
+                    { id: item.id },
+                    {
+                      after: reload,
+                    },
+                  )
                 }
               >
-                {acknowledging ? 'Acknowledgement saved' : 'Acknowledge'}
+                <CommandLabel
+                  state={
+                    acknowledging && cmd.state('ack') === 'idle' ? 'waiting' : cmd.state('ack')
+                  }
+                  idle="Acknowledge"
+                  sending="Saving…"
+                  waiting="Acknowledgement saved"
+                />
               </button>
               <small>
                 {acknowledging
@@ -104,6 +128,7 @@ export function NeedsYouNotice({ exp, act, busy }: { exp: Experiment; act: Act; 
           )}
         </div>
       )}
+      <CommandError message={cmd.error('ack')} />
     </section>
   );
 }
