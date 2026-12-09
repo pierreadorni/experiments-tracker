@@ -21,6 +21,7 @@ from ..agent_pool import EXPERIMENT_PRIORITY, experiment_owner, role_for_phase
 from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from ..maintenance import blocked
+from ..quota import observed_denial
 from . import wakeups
 from .checkpoints import latest_checkpoint
 from .prompt import TurnEnd, with_checkpoint
@@ -88,6 +89,12 @@ class ResearchDispatch:
             try:
                 if blocked(self.store) or self._live(action["experiment_id"]) is None:
                     continue
+                # A turn that fresh quota refuses would claim its connection on every pass
+                # only to stop at the dispatch gate, starving any turn bound to the same
+                # connection. An unread quota is left to dispatch, which refreshes it first.
+                if observed_denial(self.workflow.agent_pool.quota(eid=action["experiment_id"])):
+                    self._hold_for_quota(action["experiment_id"])
+                    continue
                 self.workflow.propose_agent(
                     lambda slot, action=action: self.dispatch(slot, action),
                     role=role_for_phase(PHASE),
@@ -100,6 +107,16 @@ class ResearchDispatch:
             except Exception as exc:
                 # One unreadable experiment must not stop the pass or another role.
                 log.warning("research dispatch unavailable for %s: %s", action["id"], _text(exc))
+
+    def _hold_for_quota(self, eid):
+        """Show a quota-held turn as held; dispatch clears it once quota admits the turn."""
+        with self.store.tx() as db:
+            changed = db.execute(
+                "UPDATE experiments SET hold_reason='quota_hold' WHERE id=? AND hold_reason IS NULL",
+                (eid,),
+            ).rowcount
+            if changed:
+                self.store.emit(db, eid, "state_changed", {"hold_reason": "quota_hold"})
 
     def _experiment(self, eid):
         """The saved live contract 4 experiment, or None; terminal work is never offered."""

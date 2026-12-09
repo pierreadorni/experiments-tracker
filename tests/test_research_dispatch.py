@@ -331,7 +331,11 @@ async def test_no_work_starts_behind_a_gate(runtime, tmp_path, monkeypatch, gate
     elif gate == "maintenance":
         monkeypatch.setattr("experimenttracker.research.dispatch.blocked", lambda _store: True)
     else:
-        monkeypatch.setattr(workflow.agent_pool, "quota", lambda **_kwargs: SimpleNamespace(admitted=False))
+        monkeypatch.setattr(
+            workflow.agent_pool,
+            "quota",
+            lambda **_kwargs: SimpleNamespace(admitted=False, reason="subscription reserve reached"),
+        )
 
     await run_pass(workflow, ResearchDispatch(workflow, completion([])))
 
@@ -339,6 +343,64 @@ async def test_no_work_starts_behind_a_gate(runtime, tmp_path, monkeypatch, gate
     saved = saved_action(store, action["id"])
     assert (saved["state"], saved["thread_id"], saved["turn_id"]) == ("pending", None, None)
     assert events(store, eid, ["agent_dispatch_intent", "agent_turn_started"]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_quota_held_turn_never_claims_the_connection_of_a_turn_behind_it(
+    runtime, tmp_path, monkeypatch
+):
+    store, _, _, workflow = runtime
+    _, held, _, held_action = research_setup(runtime, tmp_path, monkeypatch)
+    ready = store.command(
+        uuid4(),
+        "create",
+        {
+            "brief": BRIEF,
+            "recipe_id": "agent_experiment_v1",
+            "project_id": "anyup-rs",
+            "execution_contract": 4,
+        },
+    )["experiment_id"]
+    workflow.workspaces.ensure_branch(ready)
+    ready_action = first_turn(store, ready)
+    # Both saved threads were loaded by the primary process, and the held turn is older.
+    with store.tx() as db:
+        for eid, action, thread in (
+            (held, held_action, "thread-held"),
+            (ready, ready_action, "thread-ready"),
+        ):
+            db.execute("UPDATE experiments SET thread_id=? WHERE id=?", (thread, eid))
+            db.execute("UPDATE agent_actions SET thread_id=? WHERE id=?", (thread, action["id"]))
+    agent = scripted(workflow, ScriptedAgent(result={"status": "wait", "summary": "s", "next": "n"}))
+    for thread in ("thread-held", "thread-ready"):
+        workflow.agent_pool.remember_research_thread(workflow.agent_pool.primary, thread)
+    workflow.config.codex.max_sessions = 2
+    quota = workflow.agent_pool.quota
+    monkeypatch.setattr(
+        workflow.agent_pool,
+        "quota",
+        lambda **kwargs: (
+            SimpleNamespace(admitted=False, reason="autopilot subscription reserve reached")
+            if kwargs.get("eid") == held
+            else quota(**kwargs)
+        ),
+    )
+    dispatcher = ResearchDispatch(workflow, completion([]))
+
+    await run_pass(workflow, dispatcher)
+    await run_pass(workflow, dispatcher)
+
+    assert [session[0] for session in agent.sessions] == ["thread-ready"]
+    assert saved_action(store, ready_action["id"])["state"] == "running"
+    assert saved_action(store, held_action["id"])["state"] == "pending"
+    assert store.experiment(held)["hold_reason"] == "quota_hold"
+    assert len(events(store, held, ["state_changed"])) == 1
+
+    # Once quota admits the held turn, it dispatches and its hold clears.
+    monkeypatch.setattr(workflow.agent_pool, "quota", quota)
+    await run_pass(workflow, dispatcher)
+    assert agent.sessions[-1][0] == "thread-held"
+    assert store.experiment(held)["hold_reason"] is None
 
 
 @pytest.mark.asyncio

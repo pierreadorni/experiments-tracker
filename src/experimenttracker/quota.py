@@ -13,6 +13,19 @@ class Decision:
     observed_at: float | None
 
 
+PERMISSION_UNKNOWN = "ordinary subscription permission unknown"
+PERMISSION_STALE = "ordinary subscription permission stale"
+WINDOWS_UNKNOWN = "required quota windows unknown"
+SNAPSHOT_STALE = "quota snapshot stale"
+# Denials that only say the account was not read recently; a refresh may admit at once.
+UNOBSERVED = frozenset({PERMISSION_UNKNOWN, PERMISSION_STALE, WINDOWS_UNKNOWN, SNAPSHOT_STALE})
+
+
+def observed_denial(decision):
+    """Whether a fresh quota reading refuses this turn, rather than no reading yet."""
+    return not decision.admitted and decision.reason not in UNOBSERVED
+
+
 def plenty(gate, decision):
     """Whether a weekly synthesis may draw on quota: well above the reserve, not merely admitted."""
     config = gate.config
@@ -81,15 +94,15 @@ class QuotaGate:
         if self.ordinary_allowed is False:
             reason = "ordinary subscription usage unavailable"
         elif self.ordinary_allowed is not True:
-            reason = "ordinary subscription permission unknown"
+            reason = PERMISSION_UNKNOWN
         elif now - self.permission_observed_at > self.config.snapshot_max_age_seconds:
-            reason = "ordinary subscription permission stale"
+            reason = PERMISSION_STALE
         elif not {300, 10080} <= self.windows.keys():
-            reason = "required quota windows unknown"
+            reason = WINDOWS_UNKNOWN
         elif any(
             now - w["observed_at"] > self.config.snapshot_max_age_seconds for w in self.windows.values()
         ):
-            reason = "quota snapshot stale"
+            reason = SNAPSHOT_STALE
         else:
             thresholds = (
                 self.config.recovery_remaining
