@@ -161,6 +161,20 @@ class Autopilot:
             (str(uuid4()), run_id, run["revision"], kind, encode(detail or {}), now),
         )
 
+    # Lead activity advances the run revision constantly; only an owner command or the
+    # deadline handoff changes what the owner's command was decided against.
+    AUTHORITY_EVENTS = "kind LIKE 'researcher\\_%' ESCAPE '\\' OR kind='deadline_handoff'"
+
+    def stale(self, run, expected):
+        if expected > run["revision"]:
+            return True
+        return bool(
+            self.store.one(
+                f"SELECT 1 FROM autopilot_events WHERE run_id=? AND revision>? AND ({self.AUTHORITY_EVENTS})",
+                (run["id"], expected),
+            )
+        )
+
     def update(self, db, run_id, source_id):
         """Wake the run's lead with one debounced ``project_update`` (see ``research.wakeups``)."""
         from .research import wakeups
@@ -400,7 +414,7 @@ class Autopilot:
                 )
                 run = self.run(run_id=run_id)
             else:
-                if not run or body.expected_revision != run["revision"]:
+                if not run or self.stale(run, body.expected_revision):
                     raise Conflict("Autopilot revision is stale; refresh project")
                 run_id = run["id"]
                 policy = self.policy(run)

@@ -213,6 +213,26 @@ def create(service, identity, **overrides):
     return tool(service, identity, "create_experiment", **{**arguments, **overrides})["experiment_id"]
 
 
+def test_lead_activity_does_not_make_an_owner_reserve_change_stale(runtime, monkeypatch):
+    service, run = activated(runtime, monkeypatch)
+    seen = run["revision"]
+    with service.store.tx() as db:
+        service.emit(db, run["id"], "update_document")
+        service.emit(db, run["id"], "strategy_published")
+    revised = policy().model_dump()
+    revised["five_hour_reserve"] = 50
+    request = {"request_id": str(uuid4()), "kind": "revise", "expected_revision": seen}
+    service.command("test-project", {**request, "policy": revised})
+    assert service.policy(service.run("test-project")).five_hour_reserve == 50
+    # Another owner command after the seen revision still makes the command stale.
+    with pytest.raises(Conflict, match="stale"):
+        service.command(
+            "test-project", {"request_id": str(uuid4()), "kind": "pause", "expected_revision": seen}
+        )
+    with pytest.raises(Conflict, match="stale"):
+        command(service, "pause", expected_revision=service.run("test-project")["revision"] + 1)
+
+
 def test_lead_tools_replay_scoping_and_stale_documents(runtime, monkeypatch):
     service, run = activated(runtime, monkeypatch)
     identity = action(service, run)
