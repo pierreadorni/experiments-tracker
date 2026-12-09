@@ -1,12 +1,12 @@
 import { useRef } from 'react';
-import { ArrowRight, Beaker, Check, ChevronRight, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, Beaker, Bot, Check, ChevronRight, Plus, Search, X } from 'lucide-react';
 import { Badge } from '../Badge';
 import { AttentionDot } from '../AttentionMarks';
 import { attentionOf, attentionReason, plural } from '../attention';
 import { Select } from '../Select';
 import { date, experimentTitle, terminal } from '../format';
 import { leadRunId } from '../lead';
-import { experimentStatus } from '../progress';
+import { agentTurn, experimentStatus } from '../progress';
 import { usePendingCommands } from '../relay';
 import type { Experiment } from '../types';
 import type { ViewProps } from './props';
@@ -270,6 +270,16 @@ export function ExperimentList({
                 </small>
               </div>
               <div className="row-status">
+                {agentTurn(e) === 'working' && (
+                  <span
+                    className="agent-mark"
+                    role="img"
+                    aria-label="Agent turn running"
+                    title="Agent turn running"
+                  >
+                    <Bot size={16} aria-hidden="true" />
+                  </span>
+                )}
                 <Badge exp={e} />
               </div>
               <ChevronRight size={18} />

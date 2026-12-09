@@ -10,6 +10,7 @@ import {
   timelineStages,
   jobProgress,
   experimentStatus,
+  agentTurn,
   repairProgress,
   selectiveRepair,
   researchJobLabel,
@@ -544,4 +545,32 @@ test('research turn status reads as plain language', () => {
   });
   assert.equal(researchTurnStatus({ ...turn, state: 'completed', status: 'done' }).tone, 'success');
   assert.equal(researchTurnStatus({ ...turn, state: 'failed' }).tone, 'danger');
+});
+
+test('an experiment without active jobs shows whether its agent turn runs or waits', () => {
+  const idle = { ...exp, phase: 'preparing', hold_reason: null, jobs: [], contract: {} };
+  const action = { id: 'a', phase: 'research', thread_id: null, turn_id: null, error: null };
+  const working = { ...idle, agent_actions: [{ ...action, state: 'running' }] };
+  const waiting = { ...idle, agent_actions: [{ ...action, state: 'pending' }] };
+  assert.equal(agentTurn(idle), null);
+  assert.equal(experimentStatus(idle), 'preparing');
+  assert.equal(agentTurn(working), 'working');
+  assert.equal(experimentStatus(working), 'agent working');
+  assert.equal(
+    experimentStatus({ ...working, agent_actions: [{ ...action, state: 'dispatching' }] }),
+    'agent working',
+  );
+  assert.equal(agentTurn(waiting), 'waiting');
+  assert.equal(experimentStatus(waiting), 'waiting for agent');
+  assert.equal(experimentStatus({ ...idle, hold_reason: 'agent_busy' }), 'waiting for agent');
+  // Holds and running jobs keep their own status; the turn is still reported.
+  assert.equal(experimentStatus({ ...waiting, hold_reason: 'quota_hold' }), 'quota hold');
+  const running = {
+    ...working,
+    contract: { execution_contract: 4 },
+    jobs: [{ ...job, scheduler_state: 'RUNNING' }],
+  };
+  assert.equal(experimentStatus(running), 'running');
+  assert.equal(agentTurn(running), 'working');
+  assert.equal(agentTurn({ ...idle, agent_actions: [{ ...action, state: 'completed' }] }), null);
 });
