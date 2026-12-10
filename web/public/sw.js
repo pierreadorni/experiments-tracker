@@ -1,8 +1,10 @@
 // Cache only public installation icons. Private pages, API data and artifacts stay on the network.
-const CACHE = 'experimenttracker-shell-v2';
+const CACHE = 'experimenttracker-shell-v3';
 const ICONS = ['/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ICONS)));
+  event.waitUntil(caches.open(CACHE).then(cache =>
+    cache.addAll(ICONS.map(path => new Request(new URL(path, self.location.origin), { cache: 'reload' })))
+  ));
   self.skipWaiting();
 });
 self.addEventListener('activate', event => {

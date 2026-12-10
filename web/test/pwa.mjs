@@ -44,12 +44,14 @@ test('service worker only caches installation icons and leaves private/authentic
       keys: async () => [
         'experimenttracker-shell-v1',
         'experimenttracker-shell-v2',
+        'experimenttracker-shell-v3',
         'unrelated-app',
       ],
       delete: async (key) => deleted.push(key),
       match: async () => null,
     },
     fetch: async () => new Response('icon'),
+    Request,
     Response,
   });
   let pending;
@@ -59,15 +61,17 @@ test('service worker only caches installation icons and leaves private/authentic
     },
   });
   await pending;
-  assert.ok(added.includes('/icon-512.png'));
-  assert.ok(added.every((url) => url.endsWith('.png') || url === '/icon.svg'));
+  const paths = added.map((request) => new URL(request.url).pathname);
+  assert.ok(paths.includes('/icon-512.png'));
+  assert.ok(paths.every((path) => path.endsWith('.png') || path === '/icon.svg'));
+  assert.ok(added.every((request) => request.cache === 'reload'));
   handlers.activate({
     waitUntil: (promise) => {
       pending = promise;
     },
   });
   await pending;
-  assert.deepEqual(deleted, ['experimenttracker-shell-v1']);
+  assert.deepEqual(deleted, ['experimenttracker-shell-v1', 'experimenttracker-shell-v2']);
   for (const [pathname, method] of [
     ['/', 'GET'],
     ['/api/experiments', 'GET'],
