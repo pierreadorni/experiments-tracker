@@ -12,7 +12,7 @@ from experimenttracker.core import action_obligations
 from experimenttracker.engine import gitworkspace
 from experimenttracker.research.session import first_turn
 from experimenttracker.research.settlement import commit_message, complete
-from experimenttracker.workspaces import git, initialize_project
+from experimenttracker.workspaces import WorkspaceUnavailable, git, initialize_project
 
 BRIEF = "Compare two toy optimizers under one fixed compute budget."
 COMMIT_KINDS = ("workspace_commit_intent", "workspace_commit_settled")
@@ -282,11 +282,8 @@ async def test_an_unknown_commit_intent_is_left_for_inspection_and_never_replaye
     with store.tx() as db:
         store.emit(db, eid, "workspace_commit_intent", intent)
 
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("an unknown commit effect must not be replayed")
-
-    monkeypatch.setattr(workflow.workspaces, "commit_branch", refuse)
-    with pytest.raises(NeedsAttention, match="needs inspection"):
+    # Git shows neither the backend commit nor agent commits, so the effect is unknown.
+    with pytest.raises(WorkspaceUnavailable, match="needs inspection"):
         await complete(workflow, action, turn("continue"))
 
     assert saved(store, action)["state"] == "running"
@@ -457,11 +454,7 @@ async def test_an_uncertain_git_outcome_keeps_the_adopted_read_back_turn(runtime
             {"parent": before_head, "message": commit_message(action["id"]), "id": str(uuid4())},
         )
 
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("an unknown commit effect must not be replayed")
-
-    monkeypatch.setattr(workflow.workspaces, "commit_branch", refuse)
-    with pytest.raises(NeedsAttention, match="needs inspection"):
+    with pytest.raises(WorkspaceUnavailable, match="needs inspection"):
         await complete(workflow, saved(store, action), turn("continue"), recovered_turn_id="turn-9")
 
     current = saved(store, action)
@@ -489,3 +482,93 @@ async def test_evidence_is_rechecked_after_git_before_settlement(runtime, tmp_pa
 
     assert saved(store, action)["state"] == "running"
     assert branch_head(workflow, eid) != before_head
+
+
+def agent_commit(worktree, name, text):
+    """Commit as an agent would with the repository's own identity, not the backend's."""
+    (worktree / name).write_text(text)
+    git(worktree, "add", "--", name)
+    git(
+        worktree,
+        "-c",
+        "user.name=Researcher",
+        "-c",
+        "user.email=researcher@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--no-verify",
+        "-m",
+        f"Add {name}",
+    )
+    return git(worktree, "rev-parse", "HEAD").decode().strip()
+
+
+@pytest.mark.asyncio
+async def test_agent_commits_are_adopted_with_the_turns_remaining_edits(runtime, tmp_path, monkeypatch):
+    store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
+    worktree = Path(workflow.workspaces.branch(eid)["worktree"])
+    before_head = branch_head(workflow, eid)
+    first = agent_commit(worktree, "one.py", "one\n")
+    second = agent_commit(worktree, "two.py", "two\n")
+    (worktree / "later.py").write_text("uncommitted\n")
+
+    settled = await complete(workflow, action, turn("continue"))
+
+    assert settled["state"] == "completed"
+    head = branch_head(workflow, eid)
+    assert git(worktree, "rev-parse", f"{head}^").decode().strip() == second
+    assert git(worktree, "show", f"{head}:later.py").decode() == "uncommitted\n"
+    assert git(worktree, "status", "--porcelain") == b""
+    receipt = json.loads(events(store, eid)[-1]["payload"])
+    assert receipt["commit"] == head
+    assert receipt["agent_commits"] == [first, second]
+    assert before_head != head
+
+
+@pytest.mark.asyncio
+async def test_an_unsettled_intent_over_agent_commits_settles_on_readback(runtime, tmp_path, monkeypatch):
+    """The 2026-12-10 incident: the agent committed, the backend commit refused, readback looped."""
+    store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
+    worktree = Path(workflow.workspaces.branch(eid)["worktree"])
+    before_head = branch_head(workflow, eid)
+    intent = {"parent": before_head, "message": commit_message(action["id"]), "id": str(uuid4())}
+    with store.tx() as db:
+        store.emit(db, eid, "workspace_commit_intent", intent)
+    adopted = agent_commit(worktree, "experiment.py", "work\n")
+
+    settled = await complete(workflow, action, turn("continue"))
+
+    assert settled["state"] == "completed"
+    assert branch_head(workflow, eid) == adopted
+    assert [json.loads(row["payload"]) for row in events(store, eid)] == [
+        intent,
+        {"id": intent["id"], "commit": adopted, "agent_commits": [adopted]},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rewritten_branch_history_is_never_adopted(runtime, tmp_path, monkeypatch):
+    store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
+    worktree = Path(workflow.workspaces.branch(eid)["worktree"])
+    before_head = branch_head(workflow, eid)
+    (worktree / "shared.py").write_text("rewritten\n")
+    git(worktree, "add", "--", "shared.py")
+    git(
+        worktree,
+        "-c",
+        "user.name=Researcher",
+        "-c",
+        "user.email=researcher@example.com",
+        "commit",
+        "--amend",
+        "--no-verify",
+        "-m",
+        "Rewritten",
+    )
+
+    with pytest.raises(WorkspaceUnavailable, match="saved commit"):
+        await complete(workflow, action, turn("continue"))
+
+    assert saved(store, action)["state"] == "running"
+    assert branch_head(workflow, eid) == before_head

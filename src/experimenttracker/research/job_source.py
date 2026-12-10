@@ -207,7 +207,9 @@ def prepare(workflow, experiment_id, action, request, *, remote_source=False):
     if root.parent.resolve() != root.parent:
         raise WorkspaceUnavailable("The job preparation parent is not the exact saved path")
     root.mkdir(mode=0o700)
-    committed = workflow.workspaces.commit_branch(experiment_id, "Prepare research job " + intent)
+    committed = workflow.workspaces.commit_branch(
+        experiment_id, "Prepare research job " + intent, adopt_agent_commits=True
+    )
     commit = committed["commit"]
     workflow.workspaces.pin_job_commit(experiment_id, intent, commit)
     source = root / "source"

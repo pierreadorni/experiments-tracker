@@ -16,6 +16,7 @@ from scenario import FakeClock
 from test_research_turn_protocol import LIVE_BRIEF, LIVE_INSTRUCTIONS
 from test_research_wakeups import saved_job
 
+from experimenttracker.agent_conventions import WORKTREE_CONVENTIONS
 from experimenttracker.research import wakeups
 from experimenttracker.research.prompt import MAX_PROMPT_BYTES, turn_prompt
 from experimenttracker.research.session import first_turn, follow_up_turn
@@ -159,7 +160,9 @@ def test_the_due_answer_queues_one_bounded_follow_up_and_binds_its_wake(runtime,
         checkpoint=DEFERRED,
         events=[f"Owner answer to {QUESTION}: {ANSWER}"],
         action_id=action["id"],
+        worktree_conventions=WORKTREE_CONVENTIONS,
     )
+    assert "Do not run git commit" in action["input"]
     # The wake is bound to that exact action and its timer obligation settled.
     wake = saved_wakeups(store, eid)["question"]
     assert (wake["state"], wake["action_id"]) == ("queued", action["id"])

@@ -262,12 +262,16 @@ class Workspaces:
             return None
         return envs.env_for(project, worktree) if build else envs.runtime_for(project, worktree)
 
-    def commit_branch(self, eid, message):
+    def commit_branch(self, eid, message, *, adopt_agent_commits=False):
         """Commit the exact saved branch worktree and record its new head.
 
         Only the saved worktree is committed: a repair candidate's bytes/SHA never
         stand in for another branch tree. Repeating a request whose Git state already
         changed reconciles one matching child commit instead of failing silently.
+        Agent-turn callers pass ``adopt_agent_commits``: an agent that committed on its
+        own branch despite the conventions leaves linear commits on the saved head,
+        which are adopted with the turn's remaining edits. Other callers, such as
+        integration, refuse any commit the backend did not make.
         """
         from .engine import gitworkspace
 
@@ -291,12 +295,24 @@ class Workspaces:
                 self.store.emit(db, eid, "workspace_commit_intent", intent)
         subject = f"{message} [et:{intent['id']}]"
         if pending:
-            confirmed = gitworkspace.verify_commit(row["repo"], identity, subject, lock=_branch_lock(eid))
+            confirmed = gitworkspace.verify_commit(
+                row["repo"],
+                identity,
+                subject,
+                lock=_branch_lock(eid),
+                adopt_agent_commits=adopt_agent_commits,
+            )
             head, skipped = confirmed["head_commit"], []
-            if head == row["head_commit"]:
-                raise WorkspaceUnavailable("The earlier workspace commit outcome needs inspection")
+            if not confirmed["committed"]:
+                if not confirmed["agent_commits"]:
+                    raise WorkspaceUnavailable("The earlier workspace commit outcome needs inspection")
+                # No commit carries this request's subject, so the earlier attempt never
+                # committed: Git proves committing the remaining edits is not a replay.
+                head, skipped = gitworkspace.commit(confirmed["worktree"], subject)
         else:
-            confirmed = gitworkspace.verify(row["repo"], identity, lock=_branch_lock(eid))
+            confirmed = gitworkspace.verify(
+                row["repo"], identity, lock=_branch_lock(eid), adopt_agent_commits=adopt_agent_commits
+            )
             head, skipped = gitworkspace.commit(confirmed["worktree"], subject)
         with self.store.tx() as db:
             updated = db.execute(
@@ -305,13 +321,17 @@ class Workspaces:
             ).rowcount
             if updated != 1:
                 raise WorkspaceUnavailable("The saved workspace head changed during commit")
-            self.store.emit(db, eid, "workspace_commit_settled", {"id": intent["id"], "commit": head})
+            settled = {"id": intent["id"], "commit": head}
+            if confirmed.get("agent_commits"):
+                settled["agent_commits"] = confirmed["agent_commits"]
+            self.store.emit(db, eid, "workspace_commit_settled", settled)
         return {
             "branch": row["branch"],
             "worktree": row["worktree"],
             "previous": row["head_commit"],
             "commit": head,
             "skipped": skipped,
+            "agent_commits": confirmed.get("agent_commits", []),
         }
 
     def pin_job_commit(self, eid, intent_id, commit):

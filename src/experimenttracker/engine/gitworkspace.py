@@ -23,6 +23,8 @@ WORKTREES = ".worktrees"
 PIN_PREFIX = "refs/et/"
 AUTHOR = "ExperimentTracker Agent"
 EMAIL = "experimenttracker@localhost"
+# Backend commits end their subject with the request token they were made for.
+_BACKEND_SUBJECT = re.compile(r"\[et:[^\]]*\]\s*\Z")
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _REF_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
@@ -162,8 +164,38 @@ def _identity(root, identity):
     return branch, worktree, base_commit
 
 
-def verify(repo, identity, lock=None):
-    """Confirm a saved identity names the exact branch and worktree; never adopt or reset."""
+def agent_commits(worktree, saved, head):
+    """The commits an agent added on top of ``saved`` up to ``head``, oldest first.
+
+    ``None`` unless ``saved`` is an ancestor of ``head`` along a linear history in which
+    no commit carries this backend's author or a backend request subject: rewritten or
+    merged history, and anything resembling a backend commit, are never adopted as
+    agent work.
+    """
+    if not saved or saved == head:
+        return None
+    try:
+        git(worktree, "merge-base", "--is-ancestor", saved, head)
+    except WorkspaceUnavailable:
+        return None
+    if git(worktree, "rev-list", "--merges", f"{saved}..{head}").strip():
+        return None
+    rows = git(worktree, "log", "--reverse", "--format=%H%x00%an <%ae>%x00%s", f"{saved}..{head}")
+    commits = [row.split("\0") for row in rows.decode().splitlines()]
+    if not commits or any(
+        author == f"{AUTHOR} <{EMAIL}>" or _BACKEND_SUBJECT.search(subject) for _, author, subject in commits
+    ):
+        return None
+    return [sha for sha, _, _ in commits]
+
+
+def verify(repo, identity, lock=None, adopt_agent_commits=False):
+    """Confirm a saved identity names the exact branch and worktree; never reset.
+
+    Only with ``adopt_agent_commits`` does a head that an agent advanced by linear
+    commits on the exact branch pass; the result lists them under ``agent_commits``.
+    Any other head is refused.
+    """
     root = _main_checkout(repo)
     branch, worktree, base_commit = _identity(root, identity)
     if _branch_at(root, worktree) != f"refs/heads/{branch}":
@@ -174,19 +206,26 @@ def verify(repo, identity, lock=None):
         raise WorkspaceUnavailable("The exact experiment worktree lock identity changed")
     _commit(root, base_commit)
     head = git(worktree, "rev-parse", "HEAD").decode().strip()
-    if identity.get("head_commit") not in (None, head):
+    saved = identity.get("head_commit")
+    adopted = agent_commits(worktree, saved, head) if adopt_agent_commits else None
+    if saved not in (None, head) and adopted is None:
         raise WorkspaceUnavailable("The experiment worktree HEAD is not its saved commit")
-    return {**identity, "head_commit": head}
+    if not adopt_agent_commits:
+        return {**identity, "head_commit": head}
+    return {**identity, "head_commit": head, "agent_commits": adopted or []}
 
 
-def verify_commit(repo, identity, message, lock=None):
+def verify_commit(repo, identity, message, lock=None, adopt_agent_commits=False):
     """Confirm the exact saved worktree before committing its next head.
 
     A backend commit can change Git state and then lose its reply. Repeating the
     exact request adopts one child commit whose parent is the saved head, whose
     subject is exactly this request's message and whose author is this backend;
     any other difference is refused. The caller must not commit further edits after
-    an adoption.
+    an adoption, which ``committed`` reports. With ``adopt_agent_commits``, linear
+    agent commits on the exact branch (see ``agent_commits``) are also accepted:
+    beneath that backend commit (``committed``), or as the head when the backend
+    never committed, in which case the caller commits the request on top of them.
     """
     if not isinstance(message, str) or not message or message != message.strip() or "\n" in message:
         raise WorkspaceUnavailable("A single-line commit intent is required")
@@ -201,16 +240,23 @@ def verify_commit(repo, identity, message, lock=None):
     _commit(root, base_commit)
     head = git(worktree, "rev-parse", "HEAD").decode().strip()
     saved = identity.get("head_commit")
-    if saved not in (None, head):
-        try:
-            parent = git(worktree, "rev-parse", "--verify", f"{head}^").decode().strip()
-        except WorkspaceUnavailable:
-            parent = None
-        subject = git(worktree, "log", "-1", "--format=%s", head).decode().strip()
-        author = git(worktree, "log", "-1", "--format=%an <%ae>", head).decode().strip()
-        if parent != saved or subject != message or author != f"{AUTHOR} <{EMAIL}>":
-            raise WorkspaceUnavailable("The experiment worktree HEAD is not its saved commit")
-    return {**identity, "head_commit": head}
+    if saved in (None, head):
+        return {**identity, "head_commit": head, "committed": False, "agent_commits": []}
+    try:
+        parent = git(worktree, "rev-parse", "--verify", f"{head}^").decode().strip()
+    except WorkspaceUnavailable:
+        parent = None
+    subject = git(worktree, "log", "-1", "--format=%s", head).decode().strip()
+    author = git(worktree, "log", "-1", "--format=%an <%ae>", head).decode().strip()
+    if subject == message and author == f"{AUTHOR} <{EMAIL}>":
+        adopted = agent_commits(worktree, saved, parent) if adopt_agent_commits and parent != saved else []
+        if parent == saved or adopted:
+            return {**identity, "head_commit": head, "committed": True, "agent_commits": adopted}
+    elif adopt_agent_commits:
+        adopted = agent_commits(worktree, saved, head)
+        if adopted:
+            return {**identity, "head_commit": head, "committed": False, "agent_commits": adopted}
+    raise WorkspaceUnavailable("The experiment worktree HEAD is not its saved commit")
 
 
 def create_planned(identity, lock=None):

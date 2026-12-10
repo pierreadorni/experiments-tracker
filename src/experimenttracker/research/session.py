@@ -25,7 +25,7 @@ only under fresh quota and while the experiment is not paused.
 import json
 from uuid import uuid4
 
-from .. import autopilot_policy, clock
+from .. import agent_conventions, autopilot_policy, clock
 from ..core import action_obligations, job_obligations, request_obligations
 from ..maintenance import blocked
 from . import result_tool, wakeups
@@ -187,6 +187,10 @@ def _queue(
         project_status=project_status,
         lead_guidance=guidance,
         ledger=ledger,
+        # The backend commits a named branch worktree; an agent commit would block settlement.
+        worktree_conventions=agent_conventions.worktree_conventions(
+            bool(experiment["contract"].get("branch_workspace"))
+        ),
     )
     now = clock.now()
     db.execute(

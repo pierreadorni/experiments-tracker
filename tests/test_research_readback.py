@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -13,6 +14,8 @@ from test_research_settlement import turn as turn_result
 from experimenttracker import clock
 from experimenttracker.codex_client import NeedsAttention
 from experimenttracker.core import action_obligations
+from experimenttracker.resolver import ADOPTION_HOLD
+from experimenttracker.workspaces import git
 
 
 class ReadbackAgent(ScriptedAgent):
@@ -291,3 +294,59 @@ async def test_readback_never_changes_a_cancelled_experiment_phase(runtime, tmp_
 
     assert receipt["state"] == "completed"
     assert store.experiment(eid)["phase"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_completed_turn_that_cannot_be_recorded_holds_once_and_backs_off(
+    runtime, tmp_path, monkeypatch
+):
+    store, eid, workflow, action = running_setup(runtime, tmp_path, monkeypatch)
+    expected = unsaved(store, action)
+    prompt_hash = intent(store, eid, expected)
+    agent = scripted(
+        workflow,
+        ReadbackAgent(
+            thread=[{"id": "turn-9", "status": "completed", "prompt_sha256": prompt_hash}],
+            turns={("thread-1", "turn-9"): turn_result("continue")},
+        ),
+    )
+    branch = workflow.workspaces.branch(eid)
+    worktree, saved_head = Path(branch["worktree"]), branch["head_commit"]
+    # Rewritten branch history is refused on every attempt until someone repairs it.
+    git(
+        worktree,
+        "-c",
+        "user.name=R",
+        "-c",
+        "user.email=r@example.com",
+        "commit",
+        "--amend",
+        "-m",
+        "Rewritten",
+    )
+
+    await workflow.resolver.resolve_action(expected)
+    reads = len(agent.reads)
+    await workflow.resolver.resolve_action(expected)
+
+    assert len(agent.reads) == reads  # backed off: no second read inside the retry delay
+    assert saved_action(store, expected["id"])["state"] == "uncertain"
+    exp = store.experiment(eid)
+    assert exp["hold_reason"] == "agent_dispatch_uncertain"
+    assert exp["error"].startswith(ADOPTION_HOLD)
+    notices = store.rows("SELECT text FROM inbox WHERE experiment_id=? AND kind='required_decision'", (eid,))
+    assert len(notices) == 1
+
+    # Once the branch again only adds agent commits to the saved head, a later attempt
+    # records the turn and lifts only that hold.
+    git(worktree, "reset", "--hard", saved_head)
+    (worktree / "repaired.py").write_text("work\n")
+    git(worktree, "add", "--", "repaired.py")
+    git(worktree, "-c", "user.name=R", "-c", "user.email=r@example.com", "commit", "-m", "Repaired")
+    workflow.resolver.failures[expected["id"]] = (1, 0)
+    await workflow.resolver.resolve_action(expected)
+
+    assert saved_action(store, expected["id"])["state"] == "completed"
+    exp = store.experiment(eid)
+    assert (exp["hold_reason"], exp["error"]) == (None, None)
+    assert expected["id"] not in workflow.resolver.failures

@@ -192,6 +192,8 @@ log = logging.getLogger(__name__)
 ABSENT_AFTER_SECONDS = 300  # A readable thread without the turn proves it never started
 UNREADABLE_LIMIT = 6  # Consecutive unreadable thread reads before the owner is asked
 RETRY_SECONDS = (15, 30, 60, 120, 240, 300)
+# The saved error of a completed turn whose outcome cannot be recorded yet.
+ADOPTION_HOLD = "Agent turn finished but its outcome could not be recorded"
 # Runtime statuses of a turn that ended without a result.
 RESEARCH_TERMINAL_STATUSES = frozenset({"interrupted", "failed"})
 
@@ -279,11 +281,16 @@ class TurnResolver:
             if status == "completed" or (
                 action["phase"] == "research" and status in RESEARCH_TERMINAL_STATUSES
             ):
+                try:
+                    if integration:
+                        await self.workflow.integration_resolver.adopt(action, matches[0]["id"])
+                    else:
+                        await self.workflow.adopt_turn(action["id"], turn_id=matches[0]["id"])
+                except Exception as exc:
+                    self.retry_adoption(action, exp, exc)
+                    return
                 self.failures.pop(action["id"], None)
-                if integration:
-                    await self.workflow.integration_resolver.adopt(action, matches[0]["id"])
-                else:
-                    await self.workflow.adopt_turn(action["id"], turn_id=matches[0]["id"])
+                self.clear_adoption_hold(exp["id"])
                 self.workflow.agent_pool.settle_row("agent_actions", action["id"])
             return
         if now - self.dispatched_at(action) <= ABSENT_AFTER_SECONDS:
@@ -358,6 +365,35 @@ class TurnResolver:
     def ask_owner(self, exp, text):
         self.workflow.store.update(exp["id"], hold_reason="agent_dispatch_uncertain", error=text)
         self.workflow.store.notify(exp["id"], "required_decision", text)
+
+    def retry_adoption(self, action, exp, exc):
+        """Back off a completed turn that cannot be recorded; hold and notify the owner once.
+
+        A deterministic refusal (such as a workspace commit that needs inspection) would
+        otherwise fail on every tick. The saved action stays exactly as it was.
+        """
+        log.warning("turn adoption failed for action %s: %s: %s", action["id"], type(exc).__name__, exc)
+        failures = self.failures.get(action["id"], (0, 0))[0] + 1
+        self.failures[action["id"]] = (
+            failures,
+            clock.now() + RETRY_SECONDS[min(failures, len(RETRY_SECONDS)) - 1],
+        )
+        if failures == 1 and not action["phase"].startswith("integration:"):
+            text = f"{ADOPTION_HOLD} ({action['id']}): {exc}"
+            current = self._hold(exp["id"])
+            if (current["hold_reason"], current["error"]) != ("agent_dispatch_uncertain", text):
+                self.ask_owner(exp, text)
+
+    def clear_adoption_hold(self, eid):
+        """Lift only the hold ``retry_adoption`` placed, once its turn was recorded."""
+        current = self._hold(eid)
+        if current["hold_reason"] == "agent_dispatch_uncertain" and (current["error"] or "").startswith(
+            ADOPTION_HOLD
+        ):
+            self.workflow.store.update(eid, hold_reason=None, error=None)
+
+    def _hold(self, eid):
+        return self.workflow.store.one("SELECT hold_reason,error FROM experiments WHERE id=?", (eid,))
 
     def retry_unreadable(self, action, exp, exc):
         """Retry an unreadable thread with backoff; after the limit ask the owner once."""

@@ -7,8 +7,9 @@ settles the action and its existing obligation in one transaction. It never star
 retries a turn or reads a contract 3 stage result. A valid ``done`` completes the
 experiment and may queue C6 integration in the same transaction.
 The commit reuses ``Workspaces.commit_branch`` and its intent/settled events: a
-settled receipt is reused without a second commit; an unsettled intent is left for
-inspection instead of being replayed. Terminal, cancelled and deleted experiments
+settled receipt is reused without a second commit; an unsettled intent is reconciled
+from Git by ``commit_branch`` while it is the latest workspace event, and is otherwise
+left for inspection; it is never replayed. Terminal, cancelled and deleted experiments
 settle their exact raw outcome without committing. A ``TerminalTurnError`` is the
 runtime's confirmed terminal status of the exact turn (interrupted, failed or an
 invalid end), so it settles as a known failure, never as uncertainty; an
@@ -16,6 +17,7 @@ interrupted turn's thread then resumes through ``session.follow_up_turn``.
 """
 
 import asyncio
+import functools
 import json
 
 from pydantic import ValidationError
@@ -169,13 +171,20 @@ def _raw_result(raw_result):
 
 
 def _commit_receipt(store, eid, message):
-    """Return the one settled commit for this action, or ``None`` when none was attempted."""
-    intents, settled = {}, {}
+    """Return the one settled commit for this action, or ``None`` when ``commit_branch`` decides.
+
+    ``None`` means no commit was attempted, or this action's unsettled intent is still the
+    latest workspace event, which ``commit_branch`` reconciles from Git: it adopts the
+    exact backend commit, commits on top of agent commits that prove the earlier
+    attempt never committed, and refuses anything else.
+    """
+    intents, settled, last = {}, {}, None
     for row in store.rows(
         "SELECT kind,payload FROM events WHERE experiment_id=? AND kind IN (?,?) ORDER BY seq",
         (eid, *_WORKSPACE_EVENTS),
     ):
         payload = json.loads(row["payload"])
+        last = payload["id"] if row["kind"] == "workspace_commit_intent" else None
         if row["kind"] == "workspace_commit_intent":
             intents[payload["id"]] = payload
         else:
@@ -190,6 +199,8 @@ def _commit_receipt(store, eid, message):
         raise NeedsAttention("multiple settled workspace receipts exist for the research action")
     if receipts:
         return receipts[0]["commit"]
+    if last == matches[0]["id"]:
+        return None
     raise NeedsAttention("the research turn's workspace commit outcome needs inspection")
 
 
@@ -199,7 +210,9 @@ async def _commit(workflow, eid, action_id):
     if receipt is not None:
         return receipt
     # commit_branch records its workspace intent and runs Git; keep the wait off the loop.
-    outcome = await workflow.finish_threaded(workflow.workspaces.commit_branch, eid, message)
+    outcome = await workflow.finish_threaded(
+        functools.partial(workflow.workspaces.commit_branch, adopt_agent_commits=True), eid, message
+    )
     return outcome["commit"]
 
 

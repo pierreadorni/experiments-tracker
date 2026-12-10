@@ -308,6 +308,7 @@ def turn_prompt(
     project_status: str | None = None,
     lead_guidance: str = "",
     ledger: str | None = None,
+    worktree_conventions: str = "",
 ) -> str:
     """Build one deterministic, bounded turn prompt from the saved turn inputs.
 
@@ -317,7 +318,8 @@ def turn_prompt(
     dropped, the checkpoint takes up to about 4 KB of the space left over, and cuts are
     marked instead of silently shortening.
     A contract 4 action's UUID is rendered inside the same byte budget so the saved
-    prompt names the exact action it belongs to.
+    prompt names the exact action it belongs to. Named branch worktree runs end the
+    instructions with the worktree conventions, which forbid agent Git commits.
     """
     brief = _printable(_text(brief, "brief"))
     constraints = _items(owner_constraints, "owner constraint")
@@ -327,6 +329,9 @@ def turn_prompt(
         checkpoint = _printable(_text(checkpoint, "checkpoint"))
 
     marker = _action_marker(action_id)
+    conventions = (
+        f"{_one_line(_text(worktree_conventions, 'worktree conventions'))}\n" if worktree_conventions else ""
+    )
     approval = approval_context(*owner_approval) if owner_approval else ""
     if orchestrator_approval:
         approval += orchestrator_approval_context(*orchestrator_approval)
@@ -334,7 +339,14 @@ def turn_prompt(
         # Older saved approvals may exceed the newer handoff bound. Do not
         # present a truncated objective as the exact value for submission.
         approval = "\nOWNER APPROVAL DECISION\nSaved objective too large; request a shorter approval.\n"
-    budget = MAX_PROMPT_BYTES - 1 - _FRAME_BYTES - len(marker.encode()) - len(approval.encode())
+    budget = (
+        MAX_PROMPT_BYTES
+        - 1
+        - _FRAME_BYTES
+        - len(marker.encode())
+        - len(approval.encode())
+        - len(conventions.encode())
+    )
     # Reserve the short empty-section messages when long approval context
     # leaves little room for optional narrative. Keep the deferred marker whole.
     if approval:
@@ -391,5 +403,5 @@ def turn_prompt(
         f"\nLATEST CHECKPOINT\n{checkpoint_text}\n"
         f"\nRECENT EVENTS\n{events_text}\n"
         f"\nOPEN OBLIGATIONS\n{obligations_text}\n"
-        f"\nINSTRUCTIONS\n{_INSTRUCTIONS}\n"
+        f"\nINSTRUCTIONS\n{_INSTRUCTIONS}{conventions}\n"
     )

@@ -422,7 +422,7 @@ async def test_cancelled_workspace_commit_finishes_before_the_caller_returns(run
     eid = create_c4(store)
     entered, release, done = threading.Event(), threading.Event(), threading.Event()
 
-    def commit_branch(experiment_id, message):
+    def commit_branch(experiment_id, message, *, adopt_agent_commits=False):
         entered.set()
         release.wait(5)
         done.set()
