@@ -596,6 +596,10 @@ button.secondary:focus-visible {
   color: var(--warning-text, #89692f);
   animation: agent-mark-pulse 2.4s ease-in-out infinite;
 }
+.agent-mark.checking {
+  color: var(--muted);
+  animation: none;
+}
 @keyframes agent-mark-pulse {
   50% {
     opacity: 0.45;

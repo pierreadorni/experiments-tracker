@@ -75,13 +75,23 @@ export function stageRecovery(exp: Experiment, stage: Stage): 'retained' | 'reus
 }
 
 // An experiment turn in one of these saved states holds an agent slot; discussion
-// turns are not projected here. A pending turn, or an agent_busy hold, waits for one.
-export function agentTurn(exp: Experiment): 'working' | 'waiting' | null {
+// turns are not projected here. An uncertain turn may still hold its slot until its
+// outcome is read back. A pending turn, or an agent_busy hold, waits for one.
+export function agentTurn(exp: Experiment): 'working' | 'checking' | 'waiting' | null {
   const actions = exp.agent_actions || [];
   if (actions.some((a) => ['dispatching', 'running'].includes(a.state))) return 'working';
+  if (actions.some((a) => a.state === 'uncertain')) return 'checking';
   if (exp.hold_reason === 'agent_busy' || actions.some((a) => a.state === 'pending'))
     return 'waiting';
   return null;
+}
+
+// Between turns, the last settled research turn names what the experiment waits for.
+function idleStatus(exp: Experiment): string | null {
+  const turn = exp.research_turns?.at(-1);
+  if (turn?.state !== 'completed' || !turn.status) return null;
+  const text = researchTurnStatus(turn).text;
+  return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 export function experimentStatus(exp: Experiment): string {
@@ -89,6 +99,7 @@ export function experimentStatus(exp: Experiment): string {
   if (['complete', 'failed', 'cancelled'].includes(exp.phase)) return pretty(exp.phase);
   if (exp.hold_reason === 'autopilot_weekly_gpu_limit') return 'Waiting for autopilot limit reset';
   if (exp.hold_reason === 'agent_busy') return 'waiting for agent';
+  if (exp.hold_reason === 'agent_dispatch_uncertain') return 'agent turn needs checking';
   if (exp.hold_reason) return pretty(exp.hold_reason);
   const repair = repairProgress(exp);
   if (repair?.preparing)
@@ -96,11 +107,10 @@ export function experimentStatus(exp: Experiment): string {
   const jobs = exp.jobs.filter((job) => ['submitting', 'submitted'].includes(job.state));
   if (!jobs.length) {
     const turn = agentTurn(exp);
-    return turn === 'working'
-      ? 'agent working'
-      : turn === 'waiting'
-        ? 'waiting for agent'
-        : pretty(exp.phase);
+    if (turn === 'working') return 'agent working';
+    if (turn === 'checking') return 'checking agent turn';
+    if (turn === 'waiting') return 'waiting for agent';
+    return idleStatus(exp) ?? pretty(exp.phase);
   }
   if (jobs.some((job) => job.scheduler_state === 'RUNNING'))
     return exp.contract?.execution_contract === 4 ? 'running' : pretty(exp.phase);

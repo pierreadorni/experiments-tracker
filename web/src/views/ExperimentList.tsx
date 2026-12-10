@@ -234,6 +234,14 @@ export function ExperimentList({
             );
           const attention = attentionOf(e);
           const reason = attentionReason(attention);
+          // An uncertain turn may still hold its slot until its outcome is read back.
+          const turn = agentTurn(e);
+          const mark =
+            turn === 'working'
+              ? 'Agent turn running'
+              : turn === 'checking'
+                ? 'Agent turn outcome being checked'
+                : null;
           return (
             <button className="experiment-row" key={`experiment:${id}`} onClick={() => choose(id)}>
               <span className={`experiment-icon ${e.phase === 'complete' ? 'complete-icon' : ''}`}>
@@ -270,13 +278,8 @@ export function ExperimentList({
                 </small>
               </div>
               <div className="row-status">
-                {agentTurn(e) === 'working' && (
-                  <span
-                    className="agent-mark"
-                    role="img"
-                    aria-label="Agent turn running"
-                    title="Agent turn running"
-                  >
+                {mark && (
+                  <span className={`agent-mark ${turn}`} role="img" aria-label={mark} title={mark}>
                     <Bot size={16} aria-hidden="true" />
                   </span>
                 )}

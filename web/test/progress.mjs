@@ -574,3 +574,28 @@ test('an experiment without active jobs shows whether its agent turn runs or wai
   assert.equal(agentTurn(running), 'working');
   assert.equal(agentTurn({ ...idle, agent_actions: [{ ...action, state: 'completed' }] }), null);
 });
+
+test('an uncertain turn reads as checked, and an idle turn names its next step', () => {
+  const idle = { ...exp, phase: 'preparing', hold_reason: null, jobs: [], contract: {} };
+  const action = { id: 'a', phase: 'research', thread_id: 't', turn_id: null, error: null };
+  const uncertain = { ...idle, agent_actions: [{ ...action, state: 'uncertain' }] };
+  assert.equal(agentTurn(uncertain), 'checking');
+  assert.equal(experimentStatus(uncertain), 'checking agent turn');
+  assert.equal(
+    experimentStatus({ ...uncertain, hold_reason: 'agent_dispatch_uncertain' }),
+    'agent turn needs checking',
+  );
+  const turn = { id: 'r', state: 'completed', created_at: 1, updated_at: 2 };
+  assert.equal(
+    experimentStatus({ ...idle, research_turns: [{ ...turn, status: 'wait' }] }),
+    'waiting for jobs or a timer',
+  );
+  assert.equal(
+    experimentStatus({ ...idle, research_turns: [{ ...turn, status: 'needs_owner' }] }),
+    'waiting for you',
+  );
+  assert.equal(
+    experimentStatus({ ...idle, research_turns: [{ ...turn, state: 'failed' }] }),
+    'preparing',
+  );
+});
