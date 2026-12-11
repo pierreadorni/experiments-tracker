@@ -212,6 +212,67 @@ def test_pre_send_failure_is_durable_with_no_external_obligation(runtime):
     )
 
 
+def pending_source_upload(store, eid, intent, result=None):
+    """The row a failed staging upload leaves: pending, with its open transfer episode."""
+    from experimenttracker.core import transfer_obligations
+    from experimenttracker.research.job_dispatch import source_transfer_id
+
+    identity = source_transfer_id(eid, intent)
+    with store.tx() as db:
+        db.execute(
+            "INSERT INTO execution_transfers(id,experiment_id,direction,payload,state,result,updated_at) "
+            "VALUES(?,?,'up','{}','pending',?,0)",
+            (identity, eid, result),
+        )
+        transfer_obligations.sync_transfer(db, identity)
+    return identity
+
+
+def transfer_state(store, identity):
+    row = store.one("SELECT state,result FROM execution_transfers WHERE id=?", (identity,))
+    episode = store.one("SELECT state FROM obligations WHERE target=? ORDER BY id DESC LIMIT 1", (identity,))
+    return row["state"], row["result"], episode["state"]
+
+
+def test_pre_send_failure_ends_the_unfinished_source_upload(runtime):
+    from experimenttracker.maintenance import blockers
+
+    store, _scheduler, _agent, workflow = runtime
+    eid, action, request = setup_intent(store)
+    store.command(
+        uuid4(), "answer", {"pending_request_id": request["approval_request_id"], "answer": "accept"}, eid=eid
+    )
+    job, _ = save(workflow, eid, action, request, PREPARED)
+    identity = pending_source_upload(store, eid, job["intent_id"], "ssh failed (1): Disk quota exceeded")
+    assert "a transfer is unfinished" in blockers(workflow)
+
+    record_pre_send_failure(store, eid, job, RuntimeError("Jean Zay up transfer pending"))
+    # The transport error stays the saved reason; nothing will stage this intent again.
+    assert transfer_state(store, identity) == ("failed", "ssh failed (1): Disk quota exceeded", "abandoned")
+    assert "a transfer is unfinished" not in blockers(workflow)
+
+
+def test_startup_closes_uploads_left_pending_by_ended_intents(runtime):
+    from experimenttracker.research.job_dispatch import abandon_orphaned_source_transfers
+
+    store, _scheduler, _agent, workflow = runtime
+    eid, action, request = setup_intent(store)
+    store.command(
+        uuid4(), "answer", {"pending_request_id": request["approval_request_id"], "answer": "accept"}, eid=eid
+    )
+    job, _ = save(workflow, eid, action, request, PREPARED)
+    record_pre_send_failure(store, eid, job, RuntimeError("Jean Zay up transfer pending:"))
+    # A release before this repair failed the intent but left its upload pending.
+    orphan = pending_source_upload(store, eid, job["intent_id"])
+    live = pending_source_upload(store, eid, "still-submitting-intent")
+
+    assert abandon_orphaned_source_transfers(store) == [orphan]
+    state, result, episode = transfer_state(store, orphan)
+    assert (state, episode) == ("failed", "abandoned") and result.startswith("Job not submitted:")
+    assert transfer_state(store, live) == ("pending", None, "open")
+    assert abandon_orphaned_source_transfers(store) == []
+
+
 @pytest.mark.parametrize("error", [SubmissionUncertain("send outcome unknown"), RuntimeError("lost reply")])
 def test_uncertain_send_restart_adopts_exact_identity_without_replay(monkeypatch, error):
     async def send():

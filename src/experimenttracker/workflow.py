@@ -424,6 +424,10 @@ class Workflow:
         # A database saved before the obligation source hooks keeps the same open
         # responsibilities once ticking starts; a second start re-saves nothing.
         obligation_backfill.backfill(self.store)
+        # An upload left pending by an intent that ended before sending blocks drains.
+        from .research.job_dispatch import abandon_orphaned_source_transfers
+
+        abandon_orphaned_source_transfers(self.store)
         self.config.job_output_root.mkdir(parents=True, exist_ok=True)
         await self.refresh_cluster()
         self.agent_pool.reconstruct()

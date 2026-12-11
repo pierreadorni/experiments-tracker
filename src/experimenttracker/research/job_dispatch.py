@@ -4,8 +4,8 @@ import asyncio
 import hashlib
 import json
 
-from .. import artifacts
-from ..core import action_obligations, job_obligations
+from .. import artifacts, clock
+from ..core import action_obligations, job_obligations, transfer_obligations
 from ..slurm import ResourceUnavailable, SubmissionUncertain, submit_limit_guidance, submit_limit_hit
 from ..store import Conflict
 from . import job_dependencies
@@ -43,8 +43,54 @@ def record_pre_send_failure(store, eid, job, error):
             (f"{job_obligations.NOT_SUBMITTED_PREFIX} pre-send failure: {message}", intent),
         )
         job_obligations.sync_backend(db, intent, before=before)
+        abandon_source_transfer(db, eid, intent, message)
         store.emit(db, eid, "submission_not_sent", {"intent_id": intent, "error": message})
         return dict(db.execute("SELECT * FROM jobs WHERE intent_id=?", (intent,)).fetchone())
+
+
+def source_transfer_id(eid, intent):
+    """The saved upload identity of one remote intent's pinned source export."""
+    return hashlib.sha256(f"{eid}:{intent}:c4-source".encode()).hexdigest()
+
+
+def abandon_source_transfer(db, eid, intent, message):
+    """Fail an unfinished source upload of an intent that will never be sent.
+
+    A failed staging upload stays pending for a retry, but a pre-send failure ends
+    the intent and nothing stages it again; left pending it would hold every
+    maintenance drain forever. The transport already returned, so no upload runs.
+    """
+    identity = source_transfer_id(eid, intent)
+    before = db.execute(
+        "SELECT * FROM execution_transfers WHERE id=? AND state='pending'", (identity,)
+    ).fetchone()
+    if before is None:
+        return False
+    db.execute(
+        "UPDATE execution_transfers SET state='failed',result=?,updated_at=? WHERE id=? AND state='pending'",
+        (before["result"] or f"Job not submitted: {message}"[:2000], clock.now(), identity),
+    )
+    transfer_obligations.sync_transfer(db, identity, before=before)
+    return True
+
+
+def abandon_orphaned_source_transfers(store):
+    """Close source uploads still pending for intents already ended before sending.
+
+    Releases before this repair recorded the pre-send failure but left the upload
+    pending. Returns the abandoned transfer identities.
+    """
+    abandoned = []
+    with store.tx() as db:
+        for job in db.execute(
+            "SELECT experiment_id,intent_id,error FROM jobs WHERE state='failed' AND job_id IS NULL "
+            "AND error LIKE ?",
+            (f"{job_obligations.NOT_SUBMITTED_PREFIX} pre-send failure:%",),
+        ).fetchall():
+            message = job["error"].split("pre-send failure:", 1)[1].strip()
+            if abandon_source_transfer(db, job["experiment_id"], job["intent_id"], message):
+                abandoned.append(source_transfer_id(job["experiment_id"], job["intent_id"]))
+    return abandoned
 
 
 def _replay(store, eid, action, request):
