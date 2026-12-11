@@ -375,6 +375,43 @@ async def test_fresh_quota_hold_and_pause_keep_messages_without_changing_result(
     await workflow.close()
 
 
+async def test_thread_held_by_another_process_waits_and_each_turn_releases_it(runtime):
+    from experimenttracker.codex_client import ThreadBusy
+
+    store, _, agent, workflow = runtime
+    eid = load_legacy_completed(store, workflow)
+    await workflow.start()
+    first = send(store, eid, "Discuss the uncertainty")
+    released, session = [], agent.session
+
+    async def release(thread_id):
+        released.append(thread_id)
+
+    agent.release = release
+    await response(workflow, store, first)
+    thread = store.one("SELECT thread_id FROM discussion_threads WHERE experiment_id=?", (eid,))["thread_id"]
+    assert released == [thread]
+
+    busy = [True]
+
+    async def held(thread_id, workspace, **kwargs):
+        if busy.pop() if busy else False:
+            raise ThreadBusy(f"session resume rejected: thread {thread_id} already has an active writer")
+        return await session(thread_id, workspace, **kwargs)
+
+    agent.session = held
+    second = send(store, eid, "And the variance?")
+    waiting = await response(workflow, store, second, state="waiting")
+    assert waiting["hold_reason"] == "agent_busy" and "active writer" in waiting["error"]
+    action = store.one("SELECT * FROM agent_actions WHERE id=?", (waiting["action_id"],))
+    assert action["state"] == "pending" and action["thread_id"] is None and agent.calls == 1
+    # The busy resume loaded nothing on this slot, so nothing is released for it.
+    assert released == [thread]
+    await response(workflow, store, second)
+    assert agent.calls == 2 and released == [thread, thread]
+    await workflow.close()
+
+
 async def test_completed_turn_replays_after_restart_with_one_reply_and_one_report(runtime):
     store, _, agent, workflow = runtime
     eid = load_legacy_completed(store, workflow)

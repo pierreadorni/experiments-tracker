@@ -28,6 +28,10 @@ class SessionUnavailable(RpcError):
     """The runtime rejected session resume before any turn was dispatched."""
 
 
+class ThreadBusy(SessionUnavailable):
+    """Another App Server process still holds the thread's writer; retry once it is released."""
+
+
 class TerminalTurnError(RpcError):
     """The exact turn is confirmed terminal and may be continued."""
 
@@ -89,6 +93,10 @@ class AppServer:
         self.process = await asyncio.create_subprocess_exec(
             self.config.executable,
             "app-server",
+            # A thread nobody subscribes to unloads at once, so its writer lock does not
+            # outlive the turn and another slot's process can resume the same thread.
+            "-c",
+            "thread_unload_delay_secs=0",
             "--listen",
             "stdio://",
             stdin=asyncio.subprocess.PIPE,
@@ -223,6 +231,8 @@ class CodexAgent:
         # Callbacks keep the count they arrived with, so a restart cannot credit them
         # to the process that replaced the one that asked.
         self.start_count = 0
+        # Threads being released, set once this process reports them closed.
+        self.closing_threads = {}
 
         self.resolved_model = config.model
 
@@ -273,6 +283,8 @@ class CodexAgent:
 
     async def _notification(self, message):
         params = message.get("params", {})
+        if message["method"] == "thread/closed" and params.get("threadId") in self.closing_threads:
+            self.closing_threads[params["threadId"]].set()
         if (
             self.active
             and params.get("threadId") == self.active[0]
@@ -339,7 +351,8 @@ class CodexAgent:
             try:
                 result = await self.server.rpc("thread/resume", {"threadId": thread_id, **params})
             except RpcRejected as exc:
-                raise SessionUnavailable(f"session resume rejected: {exc}") from exc
+                busy = "already has an active writer" in str(exc)
+                raise (ThreadBusy if busy else SessionUnavailable)(f"session resume rejected: {exc}") from exc
         else:
             result = await self.server.rpc("thread/start", params)
         return result["thread"]["id"], result.get("model")
@@ -488,6 +501,24 @@ class CodexAgent:
                     raise TerminalTurnError(f"turn {turn['status']}: {turn.get('error')}")
                 raise NeedsAttention(f"saved turn is {turn['status']}; operator reconciliation required")
         raise NeedsAttention("saved turn not found; operator reconciliation required")
+
+    async def release(self, thread_id):
+        """Unsubscribe a loaded thread and wait briefly until this process closes it.
+
+        Each slot is its own App Server process and a loaded thread keeps its writer
+        there, so a thread another slot may resume next is released after its turn.
+        Codex unloads it only once idle, so an unconfirmed turn keeps its writer. Best
+        effort: a thread still held makes the next resume wait, never fail.
+        """
+        closed = self.closing_threads[thread_id] = asyncio.Event()
+        try:
+            result = await self.server.rpc("thread/unsubscribe", {"threadId": thread_id})
+            if result.get("status") == "unsubscribed":
+                await asyncio.wait_for(closed.wait(), self.config.thread_release_seconds)
+        except (RpcError, TimeoutError):
+            pass
+        finally:
+            self.closing_threads.pop(thread_id, None)
 
     async def interrupt(self, thread_id, turn_id):
         with contextlib.suppress(RpcError, TimeoutError):
@@ -725,6 +756,9 @@ class DemoAgent:
         runtime_config=None,
     ):
         return thread_id or f"demo-thread-{workspace.name}", "deterministic-demo"
+
+    async def release(self, thread_id):
+        """The demo holds no writer lock across processes."""
 
     async def begin(self, thread_id, prompt, schema, *, workspace=None, effort="low", project_workspace=None):
         self.calls += 1

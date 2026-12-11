@@ -201,6 +201,78 @@ async def test_session_rejection_is_retryable_only_before_turn_dispatch(tmp_path
     assert agent.active is None
 
 
+async def test_writer_held_by_another_process_is_a_busy_thread(tmp_path):
+    from experimenttracker.codex_client import RpcRejected, ThreadBusy
+
+    agent = CodexAgent(CodexConfig(), tmp_path)
+
+    async def rpc(method, params):
+        raise RpcRejected("{'code': -32600, 'message': 'thread saved-thread already has an active writer'}")
+
+    agent.server.rpc = rpc
+    with pytest.raises(ThreadBusy):
+        await agent.session("saved-thread", tmp_path)
+
+
+@pytest.mark.parametrize("closes", [True, False])
+async def test_release_unsubscribes_and_waits_for_the_thread_to_close(tmp_path, closes):
+    agent = CodexAgent(CodexConfig(thread_release_seconds=0.05), tmp_path)
+    calls = []
+
+    async def rpc(method, params):
+        calls.append((method, params))
+        if closes:
+            asyncio.get_running_loop().call_soon(
+                lambda: asyncio.ensure_future(
+                    agent._notification({"method": "thread/closed", "params": {"threadId": "thread-1"}})
+                )
+            )
+        return {"status": "unsubscribed"}
+
+    agent.server.rpc = rpc
+    started = asyncio.get_running_loop().time()
+    await agent.release("thread-1")
+    elapsed = asyncio.get_running_loop().time() - started
+    assert calls == [("thread/unsubscribe", {"threadId": "thread-1"})]
+    # A closed thread returns at once; one still held only delays, never raises.
+    assert (elapsed < 0.04) if closes else (elapsed >= 0.05)
+    assert agent.closing_threads == {}
+
+
+@pytest.mark.parametrize("status", ["notLoaded", "notSubscribed", "error"])
+async def test_release_of_an_unloaded_thread_does_not_wait(tmp_path, status):
+    from experimenttracker.codex_client import RpcRejected
+
+    agent = CodexAgent(CodexConfig(thread_release_seconds=10), tmp_path)
+
+    async def rpc(method, params):
+        if status == "error":
+            raise RpcRejected("unknown thread")
+        return {"status": status}
+
+    agent.server.rpc = rpc
+    await asyncio.wait_for(agent.release("thread-1"), 1)
+
+
+async def test_app_server_unloads_unsubscribed_threads_at_once(tmp_path, monkeypatch):
+    from experimenttracker import codex_client
+
+    launched = []
+
+    async def version(*args):
+        return "codex-cli 0.171.0"
+
+    async def spawn(*args, **kwargs):
+        launched.append(args)
+        raise OSError("stop after launch arguments")
+
+    monkeypatch.setattr(codex_client, "command", version)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(OSError):
+        await AppServer(CodexConfig(), tmp_path).start()
+    assert launched == [("codex", "app-server", "-c", "thread_unload_delay_secs=0", "--listen", "stdio://")]
+
+
 async def test_steer_targets_the_exact_turn_and_reads_back_its_client_identity(tmp_path):
     agent = CodexAgent(CodexConfig(), tmp_path)
     calls = []

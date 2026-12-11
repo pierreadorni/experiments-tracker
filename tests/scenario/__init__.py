@@ -218,6 +218,9 @@ class FakeCodex:
         self.backend.threads += 1
         return f"fake-thread-{self.backend.threads}", self.resolved_model
 
+    async def release(self, thread_id):
+        pass  # the shared fake backend has no per-process writer lock
+
     async def begin(
         self,
         thread_id,

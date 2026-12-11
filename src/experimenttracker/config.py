@@ -97,6 +97,8 @@ class CodexConfig(StrictModel):
     interrupt_grace_seconds: int = Field(default=30, ge=1, le=30)
     rpc_timeout_seconds: int = Field(default=30, ge=1, le=120)
     session_timeout_seconds: int = Field(default=120, ge=1, le=600)
+    # How long a slot waits for its App Server to close a released thread.
+    thread_release_seconds: float = Field(default=5, gt=0, le=60)
 
 
 class QuotaConfig(StrictModel):

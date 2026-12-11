@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from . import artifacts, clock, discussion_outputs, iteration, reporting
 from .agent_pool import CONVERSATION_PRIORITY, experiment_owner
-from .codex_client import NeedsAttention
+from .codex_client import NeedsAttention, ThreadBusy
 from .core import action_obligations
 from .models import DiscussionReply
 from .store import encode
@@ -518,6 +518,7 @@ class Conversation:
     async def dispatch(self, slot, message, action):
         agent, eid = slot.agent, message["experiment_id"]
         expected = dict(action)
+        loaded = None
         try:
             await self.workflow.refresh_quota(slot)
             decision = self.workflow.agent_pool.quota(eid=eid)
@@ -541,12 +542,19 @@ class Conversation:
             workspace = discussion_outputs.workspace(self.workflow.root(eid), message["id"])
             checkout = self.workflow.workspaces.checkout(eid)
             project_workspace = Path(checkout) if checkout else None
-            thread_id, resolved = await agent.session(
-                thread["thread_id"] if thread else None,
-                project_workspace or workspace,
-                writable=True,
-                model=model,
-            )
+            try:
+                thread_id, resolved = await agent.session(
+                    thread["thread_id"] if thread else None,
+                    project_workspace or workspace,
+                    writable=True,
+                    model=model,
+                )
+            except ThreadBusy as exc:
+                # Another slot's process still holds this thread; nothing was dispatched,
+                # so the saved message waits and the next selection retries it.
+                self.hold(message["id"], "agent_busy", str(exc))
+                return
+            loaded = thread_id
             wire, saved_input = self.turn_prompt(action, thread_id)
             # Session setup may await; the binding decision precedes saved intent.
             decision = self.workflow.agent_pool.quota(eid=eid)
@@ -588,6 +596,8 @@ class Conversation:
             result = await agent.finish(thread_id, turn_id)
             self.workflow._action_state(action["id"], "completed", result=result, expected=expected)
         except asyncio.CancelledError:
+            # Shutdown closes this process, which releases every thread it holds.
+            loaded = None
             raise
         except Exception as exc:
             current = self.store.one("SELECT * FROM agent_actions WHERE id=?", (action["id"],))
@@ -604,6 +614,9 @@ class Conversation:
                 error=str(exc),
             )
         finally:
+            if loaded:
+                # The next message of this conversation may run on another slot's process.
+                await agent.release(loaded)
             pending = self.store.experiment(eid)["pending_request"]
             if pending:
                 pending["expired"] = True
