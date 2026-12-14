@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import subprocess
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -157,6 +158,10 @@ def capture(source):
 class Workspaces:
     def __init__(self, projects):
         self.projects, self.store = projects, projects.store
+        # Commit intents whose caller is still running in this process. The executor
+        # holds the single state-directory lock, so an intent absent here has no
+        # caller left: Git alone then shows whether it committed.
+        self._committing, self._committing_lock = set(), threading.Lock()
 
     def row(self, eid):
         return self.store.one("SELECT * FROM isolated_workspaces WHERE experiment_id=?", (eid,))
@@ -272,27 +277,104 @@ class Workspaces:
         own branch despite the conventions leaves linear commits on the saved head,
         which are adopted with the turn's remaining edits. Other callers, such as
         integration, refuse any commit the backend did not make.
-        """
-        from .engine import gitworkspace
 
+        An unsettled intent that no caller in this process still holds (its Git step
+        failed, or the executor restarted) is reconciled from Git: the same request
+        commits under it, and another request's intent is recorded as abandoned
+        when Git shows it never committed, so one failed commit cannot block the
+        branch for good.
+        """
         row = self.branch(eid)
         if not row:
             raise WorkspaceUnavailable("The saved experiment branch identity is missing")
-        identity = _branch_identity(row)
+        intent, pending, stale = self._commit_request(eid, row, message)
+        try:
+            if stale is not None:
+                self._abandon(eid, row, stale)
+            else:
+                return self._commit_intent(eid, row, intent, pending, adopt_agent_commits)
+        finally:
+            self._release(intent["id"])
+        return self.commit_branch(eid, message, adopt_agent_commits=adopt_agent_commits)
+
+    def _commit_request(self, eid, row, message):
+        """Save or find this request's intent and claim it for this caller."""
+        stale, claimed = None, None
+        try:
+            with self.store.tx() as db:
+                last = db.execute(
+                    "SELECT kind,payload FROM events WHERE experiment_id=? "
+                    "AND kind IN ('workspace_commit_intent','workspace_commit_settled') ORDER BY seq DESC LIMIT 1",
+                    (eid,),
+                ).fetchone()
+                pending = last is not None and last["kind"] == "workspace_commit_intent"
+                if pending:
+                    intent = json.loads(last["payload"])
+                    if intent["parent"] != row["head_commit"]:
+                        raise WorkspaceUnavailable("An earlier workspace commit needs reconciliation")
+                    if not self._claim(intent["id"]):
+                        raise WorkspaceUnavailable("An earlier workspace commit is still running")
+                    claimed = intent["id"]
+                    if intent["message"] != message:
+                        stale = intent
+                else:
+                    intent = {"parent": row["head_commit"], "message": message, "id": str(uuid4())}
+                    self._claim(intent["id"])
+                    claimed = intent["id"]
+                    self.store.emit(db, eid, "workspace_commit_intent", intent)
+        except BaseException:
+            if claimed is not None:
+                self._release(claimed)
+            raise
+        return intent, pending, stale
+
+    def _claim(self, intent_id):
+        with self._committing_lock:
+            if intent_id in self._committing:
+                return False
+            self._committing.add(intent_id)
+            return True
+
+    def _release(self, intent_id):
+        with self._committing_lock:
+            self._committing.discard(intent_id)
+
+    def _abandon(self, eid, row, intent):
+        """Close another request's unsettled intent that Git proves never committed.
+
+        Only called once no caller in this process holds the intent. A commit carrying
+        its subject, or any other head, is left for inspection; it is never adopted for
+        a different request.
+        """
+        from .engine import gitworkspace
+
+        confirmed = gitworkspace.verify_commit(
+            row["repo"],
+            _branch_identity(row),
+            f"{intent['message']} [et:{intent['id']}]",
+            lock=_branch_lock(eid),
+        )
+        if confirmed["committed"] or confirmed["head_commit"] != row["head_commit"]:
+            raise WorkspaceUnavailable("An earlier workspace commit needs reconciliation")
         with self.store.tx() as db:
             last = db.execute(
                 "SELECT kind,payload FROM events WHERE experiment_id=? "
                 "AND kind IN ('workspace_commit_intent','workspace_commit_settled') ORDER BY seq DESC LIMIT 1",
                 (eid,),
             ).fetchone()
-            pending = last is not None and last["kind"] == "workspace_commit_intent"
-            if pending:
-                intent = json.loads(last["payload"])
-                if (intent["parent"], intent["message"]) != (row["head_commit"], message):
-                    raise WorkspaceUnavailable("An earlier workspace commit needs reconciliation")
-            else:
-                intent = {"parent": row["head_commit"], "message": message, "id": str(uuid4())}
-                self.store.emit(db, eid, "workspace_commit_intent", intent)
+            if last["kind"] != "workspace_commit_intent" or json.loads(last["payload"])["id"] != intent["id"]:
+                raise WorkspaceUnavailable("The saved workspace commit changed during reconciliation")
+            self.store.emit(
+                db,
+                eid,
+                "workspace_commit_settled",
+                {"id": intent["id"], "commit": intent["parent"], "abandoned": True},
+            )
+
+    def _commit_intent(self, eid, row, intent, pending, adopt_agent_commits):
+        from .engine import gitworkspace
+
+        identity, message = _branch_identity(row), intent["message"]
         subject = f"{message} [et:{intent['id']}]"
         if pending:
             confirmed = gitworkspace.verify_commit(
@@ -304,10 +386,8 @@ class Workspaces:
             )
             head, skipped = confirmed["head_commit"], []
             if not confirmed["committed"]:
-                if not confirmed["agent_commits"]:
-                    raise WorkspaceUnavailable("The earlier workspace commit outcome needs inspection")
-                # No commit carries this request's subject, so the earlier attempt never
-                # committed: Git proves committing the remaining edits is not a replay.
+                # No commit carries this request's subject and no caller still holds the
+                # intent, so the earlier attempt never committed: committing is no replay.
                 head, skipped = gitworkspace.commit(confirmed["worktree"], subject)
         else:
             confirmed = gitworkspace.verify(

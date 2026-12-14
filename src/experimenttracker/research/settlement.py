@@ -9,7 +9,8 @@ experiment and may queue C6 integration in the same transaction.
 The commit reuses ``Workspaces.commit_branch`` and its intent/settled events: a
 settled receipt is reused without a second commit; an unsettled intent is reconciled
 from Git by ``commit_branch`` while it is the latest workspace event, and is otherwise
-left for inspection; it is never replayed. Terminal, cancelled and deleted experiments
+left for inspection; it is never replayed. An intent ``commit_branch`` abandoned
+because Git proved it never committed is not a receipt. Terminal, cancelled and deleted experiments
 settle their exact raw outcome without committing. A ``TerminalTurnError`` is the
 runtime's confirmed terminal status of the exact turn (interrupted, failed or an
 invalid end), so it settles as a known failure, never as uncertainty; an
@@ -189,7 +190,13 @@ def _commit_receipt(store, eid, message):
             intents[payload["id"]] = payload
         else:
             settled.setdefault(payload["id"], []).append(payload)
-    matches = [payload for payload in intents.values() if payload.get("message") == message]
+    # An abandoned intent provably never committed; it is no receipt of this action.
+    abandoned = {key for key, rows in settled.items() if any(row.get("abandoned") for row in rows)}
+    matches = [
+        payload
+        for key, payload in intents.items()
+        if payload.get("message") == message and key not in abandoned
+    ]
     if len(matches) > 1:
         raise NeedsAttention("multiple workspace commit receipts exist for the research action")
     if not matches:

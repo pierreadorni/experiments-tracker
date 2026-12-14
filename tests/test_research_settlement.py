@@ -273,22 +273,97 @@ async def test_a_persisted_settled_receipt_is_reused_and_later_edits_stay_uncomm
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_commit_intent_is_left_for_inspection_and_never_replayed(
-    runtime, tmp_path, monkeypatch
-):
+async def test_an_unheld_commit_intent_that_never_committed_is_committed_once(runtime, tmp_path, monkeypatch):
     store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
     before_head = branch_head(workflow, eid)
     intent = {"parent": before_head, "message": commit_message(action["id"]), "id": str(uuid4())}
     with store.tx() as db:
         store.emit(db, eid, "workspace_commit_intent", intent)
+    worktree = Path(workflow.workspaces.branch(eid)["worktree"])
+    (worktree / "late.md").write_text("measured\n")
 
-    # Git shows neither the backend commit nor agent commits, so the effect is unknown.
-    with pytest.raises(WorkspaceUnavailable, match="needs inspection"):
+    # No caller holds the intent and Git shows no commit, so the attempt never committed.
+    settled = await complete(workflow, action, turn("continue"))
+
+    head = branch_head(workflow, eid)
+    assert settled["state"] == "completed" and head != before_head
+    assert git(worktree, "log", "-1", "--format=%s", head).decode().strip() == (
+        f"{intent['message']} [et:{intent['id']}]"
+    )
+    assert [json.loads(row["payload"]) for row in events(store, eid)] == [
+        intent,
+        {"id": intent["id"], "commit": head},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_intent_still_held_by_its_caller_is_never_replayed(runtime, tmp_path, monkeypatch):
+    store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
+    before_head = branch_head(workflow, eid)
+    intent = {"parent": before_head, "message": commit_message(action["id"]), "id": str(uuid4())}
+    with store.tx() as db:
+        store.emit(db, eid, "workspace_commit_intent", intent)
+    workflow.workspaces._claim(intent["id"])
+
+    with pytest.raises(WorkspaceUnavailable, match="still running"):
         await complete(workflow, action, turn("continue"))
 
     assert saved(store, action)["state"] == "running"
     assert branch_head(workflow, eid) == before_head
     assert [json.loads(row["payload"]) for row in events(store, eid)] == [intent]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_job_commit_intent_is_abandoned_before_the_turn_commits(
+    runtime, tmp_path, monkeypatch
+):
+    store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
+    before_head = branch_head(workflow, eid)
+    worktree = Path(workflow.workspaces.branch(eid)["worktree"])
+    (worktree / "result.md").write_text("measured\n")
+
+    def git_fails(*_args, **_kwargs):
+        raise WorkspaceUnavailable("Git could not establish the isolated checkout")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitworkspace, "commit", git_fails)
+        with pytest.raises(WorkspaceUnavailable, match="isolated checkout"):
+            workflow.workspaces.commit_branch(eid, "Prepare research job j1", adopt_agent_commits=True)
+    stale = json.loads(events(store, eid)[-1]["payload"])
+    assert stale["message"] == "Prepare research job j1"
+
+    settled = await complete(workflow, action, turn("continue"))
+
+    head = branch_head(workflow, eid)
+    assert settled["state"] == "completed" and head != before_head
+    assert git(worktree, "show", f"{head}:result.md").decode() == "measured\n"
+    payloads = [json.loads(row["payload"]) for row in events(store, eid)]
+    assert payloads[:2] == [stale, {"id": stale["id"], "commit": before_head, "abandoned": True}]
+    assert payloads[2]["message"] == commit_message(action["id"])
+    assert payloads[3] == {"id": payloads[2]["id"], "commit": head}
+
+
+@pytest.mark.asyncio
+async def test_an_abandoned_turn_intent_is_no_receipt(runtime, tmp_path, monkeypatch):
+    store, eid, workflow, action = setup(runtime, tmp_path, monkeypatch)
+    before_head = branch_head(workflow, eid)
+    abandoned = {"parent": before_head, "message": commit_message(action["id"]), "id": str(uuid4())}
+    with store.tx() as db:
+        store.emit(db, eid, "workspace_commit_intent", abandoned)
+        store.emit(
+            db,
+            eid,
+            "workspace_commit_settled",
+            {"id": abandoned["id"], "commit": before_head, "abandoned": True},
+        )
+    worktree = Path(workflow.workspaces.branch(eid)["worktree"])
+    (worktree / "result.md").write_text("measured\n")
+
+    settled = await complete(workflow, action, turn("continue"))
+
+    head = branch_head(workflow, eid)
+    assert settled["state"] == "completed" and head != before_head
+    assert git(worktree, "show", f"{head}:result.md").decode() == "measured\n"
 
 
 @pytest.mark.asyncio
@@ -454,7 +529,8 @@ async def test_an_uncertain_git_outcome_keeps_the_adopted_read_back_turn(runtime
             {"parent": before_head, "message": commit_message(action["id"]), "id": str(uuid4())},
         )
 
-    with pytest.raises(WorkspaceUnavailable, match="needs inspection"):
+    workflow.workspaces._claim(json.loads(events(store, eid)[-1]["payload"])["id"])
+    with pytest.raises(WorkspaceUnavailable, match="still running"):
         await complete(workflow, saved(store, action), turn("continue"), recovered_turn_id="turn-9")
 
     current = saved(store, action)
