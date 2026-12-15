@@ -15,6 +15,7 @@ import logging
 from .. import clock
 from ..maintenance import blocked
 from ..workflow import (
+    ARCHIVE_SECONDS,
     BACKUP_SECONDS,
     CONTROL_SERVICE,
     HEALTH_COUNTED_STEPS,
@@ -30,7 +31,7 @@ INTEGRATION_SECONDS = 15  # Between drained integration requests (Git and checks
 # agent draining continue before it, and these steps stay skipped after it. Integration
 # joins them because it fast-forwards the project base checkout. The control task
 # applies the same gate to its own advancement region.
-GATED = ("watchdog", "supervisor", "integration", "retention", "backup")
+GATED = ("watchdog", "supervisor", "integration", "retention", "backup", "archive")
 # Cancelling a task that awaits ``asyncio.to_thread`` leaves its thread running, so the
 # retention and integration loops are awaited instead of cancelled: the store must never
 # close while a pass they own can still write or fast-forward a checkout.
@@ -62,6 +63,7 @@ class Runner:
             "integration": self.integration,
             "retention": self.retention,
             "backup": self.backup,
+            "archive": self.archive,
         }
 
     def periods(self):
@@ -75,6 +77,7 @@ class Runner:
             "integration": INTEGRATION_SECONDS,
             "retention": RETENTION_SECONDS,
             "backup": BACKUP_SECONDS,
+            "archive": ARCHIVE_SECONDS,
         }
 
     def health(self):
@@ -177,3 +180,6 @@ class Runner:
 
     async def backup(self):
         await self.workflow.step_backup(clock.now())
+
+    async def archive(self):
+        await self.workflow.step_archive(clock.now())

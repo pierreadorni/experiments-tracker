@@ -29,7 +29,8 @@ first. Refactoring follows [docs/refactor/](docs/refactor/README.md).
 - Use generated local configuration and one ownership lock per state directory.
 - New experiments use contract 4; archived contracts and their evidence stay readable. Do not add
   scientific data hashing, recursive inventories, dependency freezes, a final validation barrier or
-  completion cleanup.
+  completion cleanup that discards code or evidence. Compacting kept records is allowed: a finished
+  Jean Zay job's source snapshot is replaced by one verified zip beside its logs.
 - SQLite migrations are additive; D1 production migrations are append-only. Hosting is owner-private:
   register your own Site and never reuse another installation's identity.
 - Read the [portability map](docs/install.md#portability-map) before adapting the saved `acacia` or

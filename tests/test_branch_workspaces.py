@@ -112,8 +112,8 @@ async def test_lost_creation_response_reconciles_to_the_saved_identity(runtime, 
     eid = create(store)
     original = gitworkspace.git
 
-    def lost_response(folder, *args):
-        result = original(folder, *args)
+    def lost_response(folder, *args, **options):
+        result = original(folder, *args, **options)
         if args[:2] == ("worktree", "add"):
             raise WorkspaceUnavailable("saved creation response lost")
         return result

@@ -73,6 +73,17 @@ restarted owner is accepted.
 Restores need a stopped writer and reconciliation with external jobs and turns; an
 old backup cannot undo work already submitted.
 
+Each Jean Zay job receives its own copy of the committed source in
+`<remote_run>/c4-source`, which costs hundreds of files against Jean Zay's WORK
+file-count quota. Once a job is complete or failed, its result has been delivered
+and no unfinished job depends on it, the owner replaces that folder with one
+verified, read-only `c4-source.zip` beside the job's logs (in passes of up to 20
+jobs per minute, paused during maintenance). Read an old job's code with
+`unzip -l c4-source.zip`, or `unzip c4-source.zip -d <scratch folder>`. Each outcome
+is saved as a `remote_source_archived` event; a failed attempt is retried after 15
+minutes and never holds the engine. Write job outputs under `$EXPERIMENT_ROOT`, not
+the source folder, so dependents read them unzipped.
+
 ## Application updates
 
 Shared source lives on GitHub `main`. A push changes no installation: it does not

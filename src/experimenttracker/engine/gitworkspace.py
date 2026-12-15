@@ -63,12 +63,18 @@ def _commit(repo, value):
 
 
 def _ref_commit(repo, ref):
-    rows = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", ref).decode().splitlines()
-    for row in rows:
-        name, _, commit = row.partition(" ")
-        if name == ref:
-            return commit
-    return None
+    """The object one exact full ref names, or ``None`` when that ref is absent.
+
+    Reads only this ref: ``for-each-ref`` scans every ref under the prefix, which took
+    minutes with hundreds of loose job pins on a network filesystem. ``--quiet`` makes
+    an absent ref exit 1 (a real failure stays an error), and the symbolic full name
+    must equal ``ref`` so Git's name guessing can never answer for another ref.
+    """
+    name = git(repo, "rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref, allow=(0, 1))
+    if name.decode().strip() != ref:
+        return None
+    commit = git(repo, "rev-parse", "--verify", "--quiet", ref, allow=(0, 1)).decode().strip()
+    return commit or None
 
 
 def _worktrees(repo):

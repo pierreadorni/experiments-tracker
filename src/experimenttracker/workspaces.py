@@ -50,7 +50,12 @@ def _branch_lock(eid):
     return "experimenttracker:" + eid
 
 
-def git(folder, *args):
+def git(folder, *args, allow=(0,)):
+    """Run Git in ``folder`` and return stdout; an exit status in ``allow`` is not an error.
+
+    Stderr is never returned or logged (it can hold private remote values), but the
+    failing subcommand and the kind of failure are named so a timeout is diagnosable.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
     try:
@@ -60,16 +65,33 @@ def git(folder, *args):
             capture_output=True,
             timeout=60,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         raise WorkspaceUnavailable(
-            "The local Git operation failed; inspect the saved workspace intent before retrying"
+            f"The local Git operation timed out (git {_subcommand(args)}, 60 s); nothing after it "
+            "ran. Retry once the filesystem responds; inspect the saved workspace intent if one was saved"
         ) from None
-    if result.returncode:
+    except OSError as exc:
+        raise WorkspaceUnavailable(
+            f"The local Git operation could not start (git {_subcommand(args)}: "
+            f"{exc.strerror or type(exc).__name__}); inspect the saved workspace intent before retrying"
+        ) from None
+    if result.returncode not in allow:
         # Git stderr can contain private remote/configuration values.
         raise WorkspaceUnavailable(
-            "Git could not establish the isolated checkout; inspect its saved workspace intent"
+            f"Git could not establish the isolated checkout (git {_subcommand(args)} exited "
+            f"{result.returncode}); inspect its saved workspace intent"
         )
-    return result.stdout
+    return result.stdout if result.returncode == 0 else b""
+
+
+def _subcommand(args):
+    """The Git subcommand name only: never paths, refs, messages or other arguments."""
+    for arg in args:
+        if arg == "-c":
+            continue
+        if not arg.startswith("-") and "=" not in arg:
+            return arg
+    return "?"
 
 
 def safe_name(name):

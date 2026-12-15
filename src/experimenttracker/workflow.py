@@ -91,6 +91,7 @@ HEALTH_COUNTED_STEPS = (
 
 RETENTION_SECONDS = 5  # Between bounded outbox-pruning batches
 BACKUP_SECONDS = 60  # Between background state backups
+ARCHIVE_SECONDS = 60  # Between bounded remote source archive passes
 # The backend source families a successful pass really handles. Its handler returns
 # are the watchdog's only service evidence, so each family is recorded by the pass
 # that drives it: control advances experiments, publications and cancellations,
@@ -171,6 +172,8 @@ class Workflow:
         # Intent IDs whose external submission is crossing the scheduler boundary right
         # now. A submission token, not saved state: no observer may decide such an intent.
         self.submissions_in_flight = set()
+        self.archive_retry_at = {}  # intent -> next remote source archive attempt
+        self.archived_sources = None  # intents whose remote source archive is saved
         self.output_checks = {}
         self.evidence_checks = {}
         self.error_backoff = {}
@@ -868,6 +871,16 @@ class Workflow:
             except Exception:
                 log.exception("outbox retention failed; payloads retained for investigation")
             self.last_retention = now
+
+    async def step_archive(self, now):
+        """Zip the remote source snapshots of finished Jean Zay jobs in one bounded pass."""
+        if self.config.mode == "demo":
+            return
+        from .research.remote_archive import archive_finished_sources
+
+        archived = await archive_finished_sources(self, now)
+        if archived:
+            log.info("remote source archive: zipped %d finished job source(s)", archived)
 
     async def step_backup(self, now):
         """Start a background state backup when the backup window is due."""
