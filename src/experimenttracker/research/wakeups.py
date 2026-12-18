@@ -172,6 +172,25 @@ def unpublished_report_turn(action):
     )
 
 
+# A done turn that ended while one of its jobs was still saved active (for example
+# while Slurm accounting lagged) or an owner decision was open. The turn ended and its
+# result is saved, so new evidence such as that job's terminal wake may resume the
+# thread; an open owner decision still holds it until answered.
+UNRESOLVED_DONE = (
+    "research turn end rejected: done research turn cannot complete with unresolved jobs or owner decisions"
+)
+
+
+def unresolved_done_turn(action):
+    """A known, ended done turn rejected only because a job or owner decision was unresolved."""
+    return bool(
+        action["state"] == "failed"
+        and action["turn_id"]
+        and action["thread_id"]
+        and action["error"] == UNRESOLVED_DONE
+    )
+
+
 def settled_answer_predecessor(action, pending):
     """Resume after the old validation race only from an exact, known turn."""
     if (
@@ -179,6 +198,7 @@ def settled_answer_predecessor(action, pending):
         or interrupted_turn(action)
         or not_started_turn(action)
         or unpublished_report_turn(action)
+        or unresolved_done_turn(action)
     ):
         return True
     return bool(

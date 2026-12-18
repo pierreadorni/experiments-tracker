@@ -565,3 +565,60 @@ def test_a_saved_checkpoint_markdown_stays_out_of_the_follow_up_prompt(runtime, 
     # only without its Markdown.
     assert secret in store.one("SELECT payload FROM events WHERE kind='research_checkpoint_saved'")["payload"]
     assert secret not in encode(store.projection(eid))
+
+
+def test_a_done_turn_rejected_for_a_lagging_job_resumes_on_that_jobs_terminal_wake(runtime, monkeypatch):
+    """Slurm accounting lag left the job active at turn end; its terminal wake closes the thread."""
+    store, _, _, _ = runtime
+    eid = make_experiment(store)
+    action = first_turn(store, eid)
+    job = saved_job(store, eid, state="submitted")
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET thread_id='thread-1' WHERE id=?", (eid,))
+        db.execute(
+            "UPDATE agent_actions SET state='failed',thread_id='thread-1',turn_id='turn-1',error=?,result=? "
+            "WHERE id=?",
+            (
+                wakeups.UNRESOLVED_DONE,
+                encode({"status": "done", "summary": "Published.", "next": "Close."}),
+                action["id"],
+            ),
+        )
+    now = fake_clock(monkeypatch)
+    # Without new evidence the saved done result queues nothing, so it cannot loop.
+    assert follow_up_turn(store, eid) is None
+
+    with store.tx() as db:
+        db.execute("UPDATE jobs SET state='complete' WHERE intent_id=?", (job,))
+    wakeups.record(store, eid, wakeups.JOB_TERMINAL, job)
+    now.advance(60)
+    follow_up = follow_up_turn(store, eid)
+
+    assert follow_up["thread_id"] == "thread-1"
+    assert f"Job {job}: complete" in follow_up["input"]
+    assert "ended done while a job or owner decision was still unresolved" in follow_up["input"]
+    assert saved_wakeups(store, eid)[job]["action_id"] == follow_up["id"]
+    assert follow_up_turn(store, eid) is None
+
+
+def test_a_done_turn_rejected_for_an_open_owner_decision_waits_for_its_answer(runtime, monkeypatch):
+    store, _, _, _ = runtime
+    eid = make_experiment(store)
+    action = first_turn(store, eid)
+    save_question(store, eid, action)
+    with store.tx() as db:
+        db.execute("UPDATE experiments SET thread_id='thread-1' WHERE id=?", (eid,))
+        db.execute(
+            "UPDATE agent_actions SET state='failed',thread_id='thread-1',turn_id='turn-1',error=? WHERE id=?",
+            (wakeups.UNRESOLVED_DONE, action["id"]),
+        )
+    now = fake_clock(monkeypatch)
+    job = saved_job(store, eid)
+    wakeups.record(store, eid, wakeups.JOB_TERMINAL, job)
+    now.advance(60)
+    assert follow_up_turn(store, eid) is None
+
+    answer(store, eid)
+    now.advance(60)
+    follow_up = follow_up_turn(store, eid)
+    assert ANSWER in follow_up["input"]

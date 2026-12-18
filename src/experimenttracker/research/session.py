@@ -387,6 +387,12 @@ def follow_up_turn(store, eid, *, now=None):
                 "the experiment was not closed. Check the saved report and results before repeating "
                 "any work; end done once a report is published."
             )
+        if wakeups.unresolved_done_turn(predecessor):
+            events.append(
+                f"Research turn {predecessor['id']} ended done while a job or owner decision was "
+                "still unresolved, so the experiment was not closed. Check job_status and the saved "
+                "report before repeating any work; end done once nothing is unresolved."
+            )
         if wakeups.not_started_turn(predecessor):
             # Only new evidence resumes the thread; the absent turn's prompt is never copied.
             events.append(
