@@ -148,6 +148,8 @@ async def test_model_and_effort_are_sent_to_managed_rpc(tmp_path):
     assert calls[1][1]["sandboxPolicy"]["writableRoots"] == [str(tmp_path)]
     await agent.session("thread", tmp_path, model="gpt-6.1-sol")
     assert calls[2][0] == "thread/resume" and calls[2][1]["model"] == "gpt-6.1-sol"
+    # A long thread's saved turns once made this one-line response outgrow the reader.
+    assert calls[2][1]["excludeTurns"] is True
 
 
 async def test_project_turn_has_actual_working_directory_and_write_grant(tmp_path):

@@ -419,3 +419,18 @@ async def test_an_uncertain_title_turn_of_an_ended_experiment_is_read_back(runti
     assert wf.agent_pool.lookup("agent_actions", title["id"]) is None
     assert wf.agent_pool.turn_capacity() == 2
     await wf.close()
+
+
+async def test_a_dead_reader_on_any_slot_is_noticed_and_reconnected(runtime, monkeypatch):
+    """A secondary slot whose reader died kept its process, its writer locks and its turns."""
+    from types import SimpleNamespace
+
+    wf = runtime[3]
+    primary = wf.agent_pool.primary
+    monkeypatch.setattr(primary, "agent", SimpleNamespace(available=True, start_count=1))
+    primary.agent_ready, primary.last_quota_refresh = True, 1000.0
+    dead = wf.agent_pool.add_slot(SimpleNamespace(available=False, start_count=1))
+    dead.agent_ready = True
+    await wf.step_runtime(1000.0)
+    assert primary.agent_ready
+    assert not dead.agent_ready and "connection closed" in dead.agent_error

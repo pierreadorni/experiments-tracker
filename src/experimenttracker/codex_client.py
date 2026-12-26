@@ -102,7 +102,8 @@ class AppServer:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=self.stderr_file,
-            limit=16 * 1024 * 1024,
+            # One message is one line; a long thread's full history can exceed 16 MiB.
+            limit=128 * 1024 * 1024,
         )
         self.reader = asyncio.create_task(self._read())
         await self.rpc(
@@ -349,7 +350,11 @@ class CodexAgent:
             params["model"] = model or self.resolved_model
         if thread_id:
             try:
-                result = await self.server.rpc("thread/resume", {"threadId": thread_id, **params})
+                # The saved turns are never read here, and a long-lived lead's history once
+                # outgrew the transport's line limit, so only the metadata is requested.
+                result = await self.server.rpc(
+                    "thread/resume", {"threadId": thread_id, "excludeTurns": True, **params}
+                )
             except RpcRejected as exc:
                 busy = "already has an active writer" in str(exc)
                 raise (ThreadBusy if busy else SessionUnavailable)(f"session resume rejected: {exc}") from exc

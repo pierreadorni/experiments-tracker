@@ -654,10 +654,13 @@ class Workflow:
         """Keep the cluster snapshot, agent connection and quota refresh current."""
         if self.config.mode == "live" and now - self.last_cluster_refresh >= 60:
             await self.refresh_cluster()
+        # Every slot is checked: a dead reader on a live process still holds its threads'
+        # writers, so an unnoticed one blocks those threads on every other slot too.
+        for slot in self.agent_pool.slots:
+            if slot.agent_ready and not slot.agent.available:
+                slot.agent_ready = False
+                slot.agent_error = "App Server connection closed; saved turns require reconciliation"
         slot = self.agent_pool.primary
-        if slot.agent_ready and not slot.agent.available:
-            slot.agent_ready = False
-            slot.agent_error = "App Server connection closed; saved turns require reconciliation"
         if (
             not slot.agent_ready
             and not self.agent_pool.process_busy(slot)
