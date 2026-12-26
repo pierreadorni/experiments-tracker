@@ -161,6 +161,7 @@ class StubAgent:
 
     async def begin(self, thread_id, prompt, schema, *, effort="low", **_):
         self.calls.append(("begin", thread_id, effort, schema["title"]))
+        self.prompt = prompt
         return "strategist-turn"
 
     async def finish(self, thread_id, turn_id):
@@ -180,6 +181,11 @@ async def test_dispatch_runs_a_fresh_thread_and_publishes(runtime, monkeypatch):
     monkeypatch.setattr(workflow.agent_pool, "quota", lambda **_: SimpleNamespace(admitted=True))
     queued(service, run)
     (session,) = sessions(store, lead)
+    # A session held since an older release or state is asked about the current one.
+    with store.tx() as db:
+        old = json.dumps({**json.loads(session["input"]), "prompt": "an outdated assignment"})
+        db.execute("UPDATE agent_actions SET input=? WHERE id=?", (old, session["id"]))
+    (session,) = sessions(store, lead)
     agent = StubAgent(NOTE)
 
     await workflow.dispatch_strategist(session, SimpleNamespace(agent=agent))
@@ -187,6 +193,7 @@ async def test_dispatch_runs_a_fresh_thread_and_publishes(runtime, monkeypatch):
     assert agent.calls[0] == ("session", None, "gpt-6.2-sol")
     assert agent.calls[1] == ("begin", "strategist-thread", "high", "StrategyNote")
     saved = sessions(store, lead)[0]
+    assert "PAPER DRAFT" in agent.prompt and json.loads(saved["input"])["prompt"] == agent.prompt
     assert (saved["state"], saved["thread_id"], saved["turn_id"]) == (
         "completed",
         "strategist-thread",

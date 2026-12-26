@@ -471,6 +471,7 @@ def queue(store, db, run_id, reason, now=None):
     saved = {
         "run_id": run_id,
         "reason": reason,
+        "asked_at": now,
         "model": policy.strategist_model,
         "effort": policy.strategist_reasoning_effort or DEFAULT_EFFORT,
         "prompt": prompt(db, run_id, now),
@@ -485,10 +486,22 @@ def queue(store, db, run_id, reason, now=None):
     return action_id
 
 
+def refresh(db, action, now=None):
+    """Rebuild an unsent session's prompt, so a held one never answers for an older state."""
+    now = clock.now() if now is None else now
+    saved = json.loads(action["input"])
+    saved.update(prompt=prompt(db, saved["run_id"], now), asked_at=now)
+    db.execute(
+        "UPDATE agent_actions SET input=? WHERE id=? AND state='pending'", (encode(saved), action["id"])
+    )
+    return dict(db.execute("SELECT * FROM agent_actions WHERE id=?", (action["id"],)).fetchone())
+
+
 def publish(store, action, result):
     """Complete one session: save the next strategy version and wake the lead, atomically."""
     note = StrategyNote.model_validate(result)
-    run_id = json.loads(action["input"])["run_id"]
+    asked = json.loads(action["input"])
+    run_id = asked["run_id"]
     structured = note.model_dump(exclude={"note"})
     content = note.note.rstrip() + "\n\n```json\n" + json.dumps(structured, indent=1) + "\n```\n"
     with store.tx() as db:
@@ -497,8 +510,8 @@ def publish(store, action, result):
             db, action["id"], {"state": "completed", "result": encode(result), "error": None}, before=before
         )
         run, policy = _run(db, run_id)
-        # The calendar at queue time wrote the assignment, so it also judges the answer.
-        stage = closing(policy, before["created_at"], run["borrowed_percent"])
+        # The calendar that wrote the assignment also judges the answer.
+        stage = closing(policy, asked.get("asked_at", before["created_at"]), run["borrowed_percent"])
         if note.decision == "converge" and stage == "explore":
             raise ValueError("converge is not available this early in the calendar")
         if note.decision != "converge" and stage == "write":

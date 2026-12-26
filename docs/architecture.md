@@ -106,7 +106,7 @@ passed since the last one, or weekly when nothing happens. Each session is one
 `agent_actions` row with phase `strategist` on the lead experiment: its exact
 prompt (policy, calendar, status, ledger, claims, weekly report, literature, venue
 rules, the paper draft with counted properties, its previous note, its decision
-history and the member reports, older ones cut to one line of outcome) is saved before dispatch, and it runs as a
+history and the member reports, older ones cut to one line of outcome) is rebuilt and saved before dispatch, and it runs as a
 fresh, read-only, tool-free turn with structured output, on the policy's
 `strategist_model` and `strategist_reasoning_effort` (default: the executor model
 at `high`). The note is published as the next `strategy` document version and

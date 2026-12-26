@@ -1152,6 +1152,9 @@ class Workflow:
             if blocked(self.store) or not self.agent_pool.quota(eid=eid).admitted:
                 return
             with self.store.tx() as db:
+                current = action_obligations.expected_saved(db, expected)
+                expected = strategist.refresh(db, current)
+                saved = json.loads(expected["input"])
                 expected = action_obligations.transition(
                     db, action["id"], action_obligations.dispatch_changes(thread_id), expected=expected
                 )
