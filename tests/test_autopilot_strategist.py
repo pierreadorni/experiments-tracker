@@ -8,15 +8,18 @@ from test_autopilot_wakeups import member, settled_lead, updates
 from test_iteration_autopilot import action as lead_action
 from test_iteration_autopilot import command, tool
 
-from experimenttracker import strategist
+from experimenttracker import autopilot_policy, strategist
 from experimenttracker.agent_pool import experiment_owner
 from experimenttracker.autopilot_budget import WEEK
 from experimenttracker.research import wakeups
 from experimenttracker.research.session import follow_up_turn
+from experimenttracker.store import Conflict
 
 NOTE = {
     "schema_version": 1,
     "note": "### 1. What we now know\nThe correction removes a pattern without a segmentation gain.",
+    "claim": "Removing the pattern does not change segmentation.",
+    "biggest_weakness": "Only one dataset was tested.",
     "decision": "branch",
     "directions": [
         {
@@ -90,12 +93,10 @@ def test_a_session_saves_its_exact_prompt_from_the_ledger_and_reports(runtime, m
     assert queued(service, run) == (None, None)
 
 
-def test_no_session_outside_main_argument_and_ablations_or_for_a_paused_run(runtime, monkeypatch):
+def test_no_session_in_foundation_or_for_a_paused_run(runtime, monkeypatch):
     service, run, lead, clock = settled_lead(runtime, monkeypatch)
     assert queued(service, run) == (None, None)  # foundation
-    clock.advance(int(9.5 * WEEK))
-    assert queued(service, run) == (None, None)  # writing
-    clock.advance(-int(8.5 * WEEK))
+    clock.advance(WEEK)
     command(service, "pause")
     assert queued(service, run) == (None, None)
 
@@ -262,3 +263,127 @@ async def test_the_tick_queues_once_and_reads_back_a_lost_session_without_resend
     assert reads == [("lost-thread", "lost-turn")]
     assert sessions(store, lead)[0]["state"] == "completed"
     assert service.document(run["id"], "strategy")["version"] == 1
+
+
+CONVERGE = {
+    **NOTE,
+    "decision": "converge",
+    "directions": [],
+    "first_brief": "",
+    "paper_plan": "One claim: context matters. Two figures. Cut the detection study.",
+}
+
+
+def at(service, run, clock, moment):
+    """Move to an absolute time of this run's calendar."""
+    clock.advance(moment - strategist.clock.now())
+
+
+def boundaries(service, run):
+    policy = service.policy(service.run(run_id=run["id"]))
+    return policy, autopilot_policy.calendar(policy, policy.start_at)["boundaries"]
+
+
+def publish(service, run, lead, note):
+    queued(service, run)
+    session = sessions(service.store, lead, "pending")[0]
+    return strategist.publish(service.store, session, note)
+
+
+def test_exploration_cannot_be_closed_before_the_calendar_allows_it(runtime, monkeypatch):
+    service, run, lead, clock = main_argument(runtime, monkeypatch)
+    queued(service, run)
+    session = sessions(service.store, lead, "pending")[0]
+    assert "`converge` is refused before then" in json.loads(session["input"])["prompt"]
+    assert "never to stop" in json.loads(session["input"])["prompt"]
+    with pytest.raises(ValueError, match="this early"):
+        strategist.publish(service.store, session, CONVERGE)
+    # The refused note leaves nothing behind.
+    assert sessions(service.store, lead)[0]["state"] == "pending"
+    assert not service.store.rows("SELECT 1 FROM autopilot_documents WHERE name='strategy'")
+    with pytest.raises(ValueError):
+        strategist.StrategyNote.model_validate({**NOTE, "directions": []})
+    with pytest.raises(ValueError):
+        strategist.StrategyNote.model_validate({**CONVERGE, "paper_plan": " "})
+
+
+def test_converging_late_turns_the_run_to_writing(runtime, monkeypatch):
+    service, run, lead, clock = main_argument(runtime, monkeypatch)
+    policy, _ = boundaries(service, run)
+    at(service, run, clock, autopilot_policy.converge_from(policy) + 60)
+    assert publish(service, run, lead, CONVERGE) == 1
+    now = strategist.clock.now()
+    assert autopilot_policy.calendar(policy, now)["phase"] == "ablations"
+    current = service.run(run_id=run["id"])
+    assert current["central_argument"] == NOTE["claim"]
+    assert current["uncertainty"] == NOTE["biggest_weakness"]
+    for purpose, refused in (("exploration", True), ("ablation", True), ("correctness", False)):
+        if refused:
+            with pytest.raises(Conflict, match="writing phase"):
+                autopilot_policy.create_checks(service, current, policy, now, now + 60, purpose)
+        else:
+            autopilot_policy.create_checks(service, current, policy, now, now + 60, purpose)
+    with service.store.tx() as db:
+        guidance, _ = autopilot_policy.lead_context(db, run["id"])
+        assert guidance.startswith("Writing phase:")
+        assert "Document 'guidelines' is missing" in guidance
+        # A deadline moved back reopens exploration without another note.
+        assert not autopilot_policy.converged(
+            db, run["id"], policy, autopilot_policy.converge_from(policy) - 60
+        )
+
+
+def test_the_writing_phase_keeps_reviewing_the_paper(runtime, monkeypatch):
+    service, run, lead, clock = main_argument(runtime, monkeypatch)
+    _, ends = boundaries(service, run)
+    at(service, run, clock, ends["ablations"] + 60)
+    queued(service, run)
+    session = sessions(service.store, lead, "pending")[0]
+    assert "so the decision is `converge`" in json.loads(session["input"])["prompt"]
+    with pytest.raises(ValueError, match="only converge"):
+        strategist.publish(service.store, session, NOTE)
+    strategist.publish(service.store, session, CONVERGE)
+    clock.advance(strategist.WRITING_INTERVAL)
+    assert queued(service, run) == (None, None)
+    with service.store.tx() as db:
+        db.execute(
+            "INSERT INTO autopilot_documents VALUES(?,'paper.tex',1,'r','lead',NULL,1,'x','[]',?)",
+            (run["id"], strategist.clock.now()),
+        )
+    assert queued(service, run)[0] == "the paper draft changed"
+
+
+def test_a_session_reads_the_paper_its_own_history_and_every_member(runtime, monkeypatch):
+    service, run, lead, clock = main_argument(runtime, monkeypatch)
+    publish(service, run, lead, NOTE)
+    draft = r"\\title{T} One result \\cite{a,b}. \\includegraphics{f} Authors TODO % TODO hidden".replace(
+        "\\\\", "\\"
+    )
+    with service.store.tx() as db:
+        db.execute(
+            "INSERT INTO autopilot_documents VALUES(?,'paper.tex',1,'r','lead',NULL,1,?,'[]',?)",
+            (run["id"], draft, strategist.clock.now()),
+        )
+    eid, _ = member(service, run)
+    monkeypatch.setattr(strategist, "MAX_REPORTS_BYTES", 0)
+    with service.store.tx() as db:
+        text = strategist.prompt(db, run["id"])
+    assert "PAPER DRAFT (version 1;" in text and "1 figures" in text
+    assert "2 distinct citations, 1 TODO marks" in text
+    assert "YOUR DECISIONS SO FAR (1 branch; newest first)" in text
+    assert "the page limit is unknown" in text
+    assert eid in text and "Outcome: " in text
+
+
+def test_the_lead_reads_one_members_report(runtime, monkeypatch):
+    service, run, lead, clock = main_argument(runtime, monkeypatch)
+    store = service.store
+    eid, _ = member(service, run)
+    current = service.run(run_id=run["id"])
+    with pytest.raises(KeyError):
+        service.project_status(current, report_of=eid)
+    report = {"blocks": [{"kind": "paragraph", "text": "Pooled IoU fell by 0.3 points."}]}
+    store.report_state(eid, store.working_report(eid, report, "report-request"), "ready")
+    assert "Pooled IoU fell" in service.project_status(current, report_of=eid)["report"]["text"]
+    with pytest.raises(Conflict):
+        service.project_status(current, report_of=lead)

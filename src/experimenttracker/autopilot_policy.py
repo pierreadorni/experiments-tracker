@@ -17,6 +17,9 @@ from .store import Conflict
 
 PHASES = ("foundation", "main_argument", "ablations", "writing")
 WRITING_PURPOSES = ("correctness", "essential_result", "analysis")
+# The Strategist may close exploration only after this share of the ablations phase:
+# a setback is a reason to change direction, and only the deadline is a reason to stop.
+CONVERGE_AFTER = 0.5
 # Run states in which the lead may take its next turn and members may work.
 ADMITTING = ("active", "handoff_ready", "handoff_incomplete")
 LEAD_ORIGIN = "autopilot"
@@ -38,6 +41,26 @@ def calendar(policy, now, borrowed=0):
         "handoff_due": now >= policy.handoff_at,
         "starts_in_seconds": max(0, policy.start_at - now),
     }
+
+
+def converge_from(policy, borrowed=0):
+    """The earliest time a Strategist note may close exploration."""
+    boundaries = calendar(policy, policy.start_at, borrowed)["boundaries"]
+    start, end = boundaries["main_argument"], boundaries["ablations"]
+    return start + (end - start) * CONVERGE_AFTER
+
+
+def converged(db, run_id, policy, now, borrowed=0):
+    """Whether the latest strategy note closed exploration while the calendar allows it."""
+    if now < converge_from(policy, borrowed):
+        return False  # also reopens a run whose owner moved the deadline back
+    row = db.execute(
+        "SELECT json_extract(a.result,'$.decision') AS decision FROM autopilot_documents d "
+        "JOIN agent_actions a ON a.id=d.action_id WHERE d.run_id=? AND d.name='strategy' "
+        "ORDER BY d.version DESC LIMIT 1",
+        (run_id,),
+    ).fetchone()
+    return row is not None and row["decision"] == "converge"
 
 
 def lead_id(run_id):
@@ -97,7 +120,9 @@ def lead_hold(db, contract):
 PHASE_GUIDANCE = {
     "foundation": (
         "Foundation phase: find usable data, models and literature quickly and state a first "
-        "falsifiable question. Do not wait for a perfect protocol; the first result teaches more."
+        "falsifiable question. Do not wait for a perfect protocol; the first result teaches more. "
+        "Read the venue's author rules and save them as document 'guidelines': page limit and what "
+        "it counts, template, deadline, anonymity and AI-disclosure rules, each with its source."
     ),
     "main_argument": (
         "Main-argument phase: explore until a claim holds. After every result, explain it with "
@@ -110,10 +135,15 @@ PHASE_GUIDANCE = {
     "ablations": (
         "Ablations phase: strengthen the main claim. List what a reviewer would attack "
         "(controls, baselines, seeds, untouched data, alternative explanations) and test the "
-        "most damaging point first. Change the claim only when an ablation breaks it."
+        "most damaging point first. Change the claim only when an ablation breaks it. The paper "
+        "argues one claim: add a result only when it supports, bounds or threatens that claim, and "
+        "cut what it replaces. The ledger, not the paper, records everything that was run."
     ),
     "writing": (
-        "Writing phase: draft the paper from saved results and run only correctness and "
+        "Writing phase: rewrite the paper around the latest strategy note's claim and paper plan, "
+        "inside the venue limits in document 'guidelines'. Rewrite, do not append: leave out every "
+        "result the argument does not need. It needs an introduction that motivates the claim, "
+        "related work, figures made from saved results, and limitations. Run only correctness and "
         "essential checks. End with done once the report and paper are ready for review."
     ),
 }
@@ -137,16 +167,26 @@ def lead_context(db, run_id, now=None):
         "ON p.run_id=r.id AND p.revision=r.policy_revision WHERE r.id=?",
         (run_id,),
     ).fetchone()
-    schedule = calendar(
-        AutopilotPolicy.model_validate_json(run["policy"]),
-        clock.now() if now is None else now,
-        run["borrowed_percent"],
-    )
+    policy = AutopilotPolicy.model_validate_json(run["policy"])
+    now = clock.now() if now is None else now
+    schedule = calendar(policy, now, run["borrowed_percent"])
     ledger = db.execute(
         "SELECT content FROM autopilot_documents WHERE run_id=? AND name=? ORDER BY version DESC LIMIT 1",
         (run_id, LEDGER),
     ).fetchone()
-    return PHASE_GUIDANCE[schedule["phase"]] + "\n" + LEDGER_GUIDANCE, ledger["content"] if ledger else None
+    phase = schedule["phase"]
+    if converged(db, run_id, policy, now, run["borrowed_percent"]):
+        phase = "writing"
+    guidance = PHASE_GUIDANCE[phase] + "\n"
+    if not db.execute(
+        "SELECT 1 FROM autopilot_documents WHERE run_id=? AND name='guidelines' LIMIT 1", (run_id,)
+    ).fetchone():
+        links = " ".join(policy.guideline_links)[:600] or f"the author pages of {policy.venue[:200]}"
+        guidance += (
+            "Document 'guidelines' is missing. Read the venue rules now and save its page limit, "
+            f"template, deadline and disclosure rules: {links}\n"
+        )
+    return guidance + LEDGER_GUIDANCE, ledger["content"] if ledger else None
 
 
 def project_status(db, run_id, now=None):
@@ -164,8 +204,8 @@ def project_status(db, run_id, now=None):
     schedule = calendar(policy, now, run["borrowed_percent"])
     members = db.execute(
         "SELECT m.experiment_id,m.purpose,m.deferred,e.phase FROM autopilot_members m "
-        "JOIN experiments e ON e.id=m.experiment_id WHERE m.run_id=? ORDER BY m.priority DESC,m.created_at "
-        "LIMIT 20",
+        "JOIN experiments e ON e.id=m.experiment_id WHERE m.run_id=? "
+        "ORDER BY e.phase IN ('complete','failed','cancelled'),m.created_at DESC LIMIT 20",
         (run_id,),
     ).fetchall()
     lines = [
@@ -176,7 +216,12 @@ def project_status(db, run_id, now=None):
         f"Open experiments: {_open_members(db, run_id)} of {policy.max_open_experiments} "
         "(the lead is not counted)",
     ]
+    if converged(db, run_id, policy, now, run["borrowed_percent"]):
+        lines.append("Exploration is closed by the strategy note: write the paper")
     lines.append(_strategy_line(db, run_id))
+    total = db.execute("SELECT COUNT(*) FROM autopilot_members WHERE run_id=?", (run_id,)).fetchone()[0]
+    if total > len(members):
+        lines.append(f"Members: {total}; the open and {len(members)} newest are listed")
     lines += [
         f"- {row['experiment_id']}: {row['phase']}, {row['purpose']}"
         + (", deferred" if row["deferred"] else "")
@@ -238,7 +283,7 @@ def update_line(db, run_id, source_id):
         "handoff": "Handoff deadline reached{}",
         "strategy": (
             "Strategist note version {} is ready: read it with project_status document='strategy', "
-            "then follow its decision and start its first brief, or record in the ledger why not"
+            "then follow its decision and first brief or paper plan, or record in the ledger why not"
         ),
         "early_done": (
             "Your turn {} ended with done, but the run continues until its writing phase "
@@ -341,7 +386,7 @@ def create_checks(service, run, policy, now, estimated_finish_at, purpose):
         raise Conflict("new work must plausibly finish before handoff")
     if (
         calendar(policy, now, run["borrowed_percent"])["phase"] == "writing"
-        and purpose not in WRITING_PURPOSES
-    ):
+        or converged(service.store.db, run["id"], policy, now, run["borrowed_percent"])
+    ) and purpose not in WRITING_PURPOSES:
         raise Conflict("writing phase rejects new exploratory directions")
     require_slot(service, run)

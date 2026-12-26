@@ -10,10 +10,11 @@ run decides its own direction.
 """
 
 import json
+import re
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from . import autopilot_policy, clock
 from .autopilot_budget import WEEK
@@ -27,12 +28,16 @@ DOCUMENT = "strategy"
 # A new session needs news (a finished member, a phase boundary, an owner message,
 # a refused lead done) and at least MIN_INTERVAL since the last one, or a week.
 MIN_INTERVAL = 4 * 3600
-STRATEGY_PHASES = ("main_argument", "ablations")
+# Once exploration is closed a session reviews the draft, which needs time to change.
+WRITING_INTERVAL = 12 * 3600
+STRATEGY_PHASES = ("main_argument", "ablations", "writing")
 UNSETTLED = ("pending", "dispatching", "running")
 DEFAULT_EFFORT = "high"
 MAX_REPORT_BYTES = 6000
 MAX_REPORTS_BYTES = 50000
 MAX_DOCUMENT_BYTES = 12000
+MAX_PAPER_BYTES = 40000
+HISTORY = 12
 _TRUNCATED = " [truncated]"
 
 
@@ -48,10 +53,47 @@ class Direction(StrictModel):
 class StrategyNote(StrictModel):
     schema_version: Literal[1] = 1
     note: str = Field(min_length=1, max_length=40000)
-    decision: Literal["continue", "branch", "pivot"]
-    directions: list[Direction] = Field(min_length=1, max_length=12)
-    first_brief: str = Field(min_length=1, max_length=4000)
+    # Shown to the owner as the run's current state, so both are plain sentences.
+    claim: str = Field(min_length=1, max_length=600)
+    biggest_weakness: str = Field(min_length=1, max_length=600)
+    decision: Literal["continue", "branch", "pivot", "converge"]
+    directions: list[Direction] = Field(default_factory=list, max_length=12)
+    first_brief: str = Field(default="", max_length=4000)
+    paper_plan: str = Field(default="", max_length=6000)
     owner_questions: list[str] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def complete(self):
+        if self.decision == "converge":
+            if not self.paper_plan.strip():
+                raise ValueError("converge needs a paper plan")
+        elif not self.directions or not self.first_brief.strip():
+            raise ValueError("a run that keeps exploring needs directions and a first brief")
+        return self
+
+
+def closing(policy, now, borrowed=0):
+    """What the calendar lets a note decide: explore only, either, or write only."""
+    if autopilot_policy.calendar(policy, now, borrowed)["phase"] == "writing":
+        return "write"
+    return "either" if now >= autopilot_policy.converge_from(policy, borrowed) else "explore"
+
+
+def paper_facts(text):
+    """Countable properties of the LaTeX draft, so no agent has to judge or remember them."""
+    body = re.sub(r"(?<!\\)%.*", "", text)
+    cites = {
+        key.strip()
+        for group in re.findall(r"\\cite\w*\*?(?:\[[^\]]*\])*\{([^}]*)\}", body)
+        for key in group.split(",")
+        if key.strip()
+    }
+    words = len(re.findall(r"[A-Za-z][A-Za-z'-]+", re.sub(r"\\[A-Za-z]+\*?", " ", body)))
+    figures, tables = body.count("\\includegraphics"), body.count("\\begin{table")
+    return (
+        f"about {words} words, {figures} figures, {tables} tables, "
+        f"{len(cites)} distinct citations, {body.count('TODO')} TODO marks"
+    )
 
 
 ROLE = """STRATEGIST SESSION
@@ -88,15 +130,97 @@ Answer concretely, in a few sentences each:
 5. If this project fails, what will the post-mortem say it missed?
 
 ### 4. Candidate directions
-At least 5 directions, including at least one that changes the task, one that changes the claim, one that stays close to the current line and one long shot. For each: hypothesis (one sentence), why it could matter, the cheapest decisive probe on resources already available (with GPU-hours and calendar time), the result that would make it the paper's main line, and its main risk.
+{directions} For each: hypothesis (one sentence), why it could matter, the cheapest decisive probe on resources already available (with GPU-hours and calendar time), the result that would make it the paper's main line, and its main risk.
 
-### 5. Decision
-Continue the current line, branch (keep the main line and run one or two scouting probes) or pivot. Rank what to run in the next 7 days within the open-experiment limit, and justify the ranking.
+{paper}
+{decide}
 
-Then fill the structured fields: `decision`; `directions` (each with id, title, kind, probe_gpu_hours, probe_days and rank, matching section 4); `first_brief`, the brief for the first experiment as the Coordinator would hand it to an Experimenter (the question, the data and model, the comparison, the metric and what to report, in under 200 words); and `owner_questions`, empty unless the run is blocked on something only the owner can provide.
+Then fill the structured fields: `claim`, the claim the paper would make today, and `biggest_weakness`, the strongest reason a reviewer would reject it, each one or two plain sentences for an owner who has not followed the run (no experiment ids, no undefined terms); `decision`; `directions` (each with id, title, kind, probe_gpu_hours, probe_days and rank, matching section 4); `first_brief`, the brief for the first experiment as the Coordinator would hand it to an Experimenter (the question, the data and model, the comparison, the metric and what to report, in under 200 words); `paper_plan`, only when converging; and `owner_questions`, empty unless the run is blocked on something only the owner can provide.
 
 Keep the note under 2,500 words. Depth beats length.
 """
+
+
+DIRECTIONS_EXPLORE = (
+    "At least 5 directions, including at least one that changes the task, one that changes the claim, "
+    "one that stays close to the current line and one long shot."
+)
+DIRECTIONS_CLOSE = (
+    "Up to 5 directions, ranked by how much each would strengthen, bound or overturn the one claim the "
+    "paper will make. A new task or claim must beat the current one clearly enough to replace it in the "
+    "time left; otherwise leave it as future work."
+)
+DIRECTIONS_WRITE = "Only checks the paper cannot be submitted without; none is a good answer."
+
+PAPER = """### 5. The paper as a reviewer sees it
+Read the draft below as a sceptical reviewer for this venue. In a few sentences each:
+1. State its single claim in one sentence, and say whether the title, abstract and results all argue it. If it reads as a list of experiments, say so.
+2. Is the headline effect large enough to matter, measured on a baseline that works? Name any metric that would improve for a trivial reason, such as a method that merely predicts less or changes less, and say how to rule that out.
+3. Does it meet the venue's limits and conventions: length, figures, related work, template? If the limits are unknown, say that finding them comes first.
+4. Which of its results should be cut?
+"""
+
+DECIDE_EXPLORE = """### 6. Decision
+Continue the current line, branch (keep the main line and run one or two scouting probes) or pivot. Exploration stays open until {opens}: `converge` is refused before then. A null result, a failed gate or a hard problem is a reason to change direction, never to stop. Rank what to run in the next 7 days within the open-experiment limit, and justify the ranking."""
+
+DECIDE_EITHER = """### 6. Decision
+Continue, branch, pivot, or converge. Converge closes exploration and turns the run to writing. The test is the calendar, not disappointment: compare the time left with the time needed to run and interpret one more experiment and then turn the draft into a submission. Keep exploring while the best remaining experiment could change the paper's claim or remove its worst weakness and still leave time to write; converge when it could not. Say how many days the draft in its present state needs. When you converge, `paper_plan` gives the Coordinator the claim, the sections with the results each one uses, the figures to make, and what to cut, within the venue's length."""
+
+DECIDE_WRITE = """### 6. Decision
+The run is in its writing phase, so the decision is `converge`. Judge the current draft against your last paper plan and give an updated `paper_plan`: the claim, the sections with the results each one uses, the figures to make, and what to cut, within the venue's length. Say what still blocks submission."""
+
+
+def task(policy, now, borrowed=0):
+    """The assignment for this point of the calendar."""
+    stage = closing(policy, now, borrowed)
+    ablating = autopilot_policy.calendar(policy, now, borrowed)["phase"] == "ablations"
+    decide = {
+        "explore": DECIDE_EXPLORE.format(opens=_date(autopilot_policy.converge_from(policy, borrowed))),
+        "either": DECIDE_EITHER,
+        "write": DECIDE_WRITE,
+    }[stage]
+    directions = (
+        DIRECTIONS_WRITE if stage == "write" else DIRECTIONS_CLOSE if ablating else DIRECTIONS_EXPLORE
+    )
+    return TASK.format(directions=directions, paper=PAPER, decide=decide)
+
+
+def _history(db, run_id):
+    """Earlier decisions with their first direction, so a repeating pattern is visible."""
+    rows = db.execute(
+        "SELECT d.version,d.created_at,a.result FROM autopilot_documents d JOIN agent_actions a "
+        "ON a.id=d.action_id WHERE d.run_id=? AND d.name=? ORDER BY d.version DESC",
+        (run_id, DOCUMENT),
+    ).fetchall()
+    if not rows:
+        return ""
+    counts, lines = {}, []
+    for row in rows:
+        result = json.loads(row["result"] or "{}")
+        decision = result.get("decision", "unknown")
+        counts[decision] = counts.get(decision, 0) + 1
+        if len(lines) < HISTORY:
+            first = min(result.get("directions") or [{}], key=lambda d: d.get("rank", 99))
+            lines.append(
+                f"- v{row['version']} {_date(row['created_at'])}: {decision}"
+                + (f"; first: {first['title']}" if first.get("title") else "")
+            )
+    total = ", ".join(f"{count} {decision}" for decision, count in counts.items())
+    return (
+        f"\nYOUR DECISIONS SO FAR ({total}; newest first)\n"
+        + "\n".join(lines)
+        + "\nIf these keep moving sideways without the claim getting stronger, say so and change that.\n"
+    )
+
+
+def _paper(db, run_id):
+    row = _document(db, run_id, "paper.tex")
+    if not row:
+        return "\nPAPER DRAFT\nNo draft yet.\n"
+    return (
+        f"\nPAPER DRAFT (version {row['version']}; counted by the tracker: {paper_facts(row['content'])})\n"
+        f"{_fit(row['content'], MAX_PAPER_BYTES)}\n"
+    )
 
 
 def _fit(text, limit):
@@ -171,11 +295,16 @@ def _members(db, run_id):
             (row["id"],),
         ).fetchone()
         summary = json.loads(result["result"] or "{}").get("summary", "") if result else ""
+        omitted = budget <= 1000
         head = (
             f"### {row['title'] or 'Untitled experiment'} ({row['id']})\n"
             f"Purpose: {row['purpose']} · state: {row['phase']} · created {_date(row['created_at'])}\n"
-            f"Brief: {_fit(' '.join(row['brief'].split()), 600)}\n"
+            f"Brief: {_fit(' '.join(row['brief'].split()), 200 if omitted else 600)}\n"
         )
+        if omitted:
+            # Older members keep one line of outcome, so no session forgets what was run.
+            parts.append(head + f"Outcome: {_fit(summary, 400) or 'none saved'}\n")
+            continue
         body = ""
         if summary:
             body += f"Latest turn summary: {_fit(summary, 1500)}\n"
@@ -183,7 +312,7 @@ def _members(db, run_id):
             body += "\n" + _fit(report_text(report["document"]), MAX_REPORT_BYTES) + "\n"
         else:
             body += "No report yet.\n"
-        text = head + ("\n" + body if budget > len(head.encode()) + 400 else "Report omitted for space.\n")
+        text = head + "\n" + body
         budget -= len(text.encode())
         parts.append(text)
     return "\n".join(parts) or "No member experiments yet."
@@ -238,8 +367,12 @@ def prompt(db, run_id, now=None):
         ("claims", "CURRENT CLAIMS"),
         ("weekly_report", "LATEST WEEKLY REPORT"),
         ("literature", "LITERATURE NOTES"),
+        ("guidelines", "VENUE RULES"),
     ):
         row = _document(db, run_id, name)
+        if name == "guidelines" and not row:
+            links = " ".join(policy.guideline_links) or "none given"
+            sections.append(f"\n{title}\nNot recorded yet, so the page limit is unknown. Links: {links}\n")
         if row:
             sections.append(f"\n{title}\n{_fit(row['content'], MAX_DOCUMENT_BYTES)}\n")
     previous = _document(db, run_id, DOCUMENT)
@@ -248,7 +381,12 @@ def prompt(db, run_id, now=None):
             f"\nYOUR PREVIOUS NOTE (version {previous['version']}): judge whether its plan worked before "
             f"proposing the next one.\n{_fit(previous['content'], MAX_DOCUMENT_BYTES)}\n"
         )
-    sections += ["\nEXPERIMENT REPORTS (newest first)\n" + _members(db, run_id) + "\n", "\n" + TASK]
+    sections += [
+        _history(db, run_id),
+        _paper(db, run_id),
+        "\nEXPERIMENT REPORTS (newest first)\n" + _members(db, run_id) + "\n",
+        "\n" + task(policy, now, run["borrowed_percent"]),
+    ]
     return "".join(sections)
 
 
@@ -282,8 +420,20 @@ def due(db, run_id, now=None):
     if last is None:
         return "first session"
     since = last["created_at"]
-    if now - since < MIN_INTERVAL:
+    borrowed = run["borrowed_percent"]
+    writing = closing(policy, now, borrowed) == "write" or autopilot_policy.converged(
+        db, run_id, policy, now, borrowed
+    )
+    if now - since < (WRITING_INTERVAL if writing else MIN_INTERVAL):
         return None
+    if (
+        writing
+        and db.execute(
+            "SELECT 1 FROM autopilot_documents WHERE run_id=? AND name='paper.tex' AND created_at>? LIMIT 1",
+            (run_id, since),
+        ).fetchone()
+    ):
+        return "the paper draft changed"
     news = (
         (
             "a member experiment finished",
@@ -346,7 +496,17 @@ def publish(store, action, result):
         action_obligations.transition(
             db, action["id"], {"state": "completed", "result": encode(result), "error": None}, before=before
         )
-        run, _ = _run(db, run_id)
+        run, policy = _run(db, run_id)
+        # The calendar at queue time wrote the assignment, so it also judges the answer.
+        stage = closing(policy, before["created_at"], run["borrowed_percent"])
+        if note.decision == "converge" and stage == "explore":
+            raise ValueError("converge is not available this early in the calendar")
+        if note.decision != "converge" and stage == "write":
+            raise ValueError("the writing phase accepts only converge")
+        db.execute(
+            "UPDATE autopilot_runs SET central_argument=?,uncertainty=? WHERE id=?",
+            (note.claim, note.biggest_weakness, run_id),
+        )
         version = (
             db.execute(
                 "SELECT MAX(version) FROM autopilot_documents WHERE run_id=? AND name=?", (run_id, DOCUMENT)

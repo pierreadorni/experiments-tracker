@@ -650,7 +650,7 @@ class Autopilot:
         )
         return {"versions": {document.name: current + 1}}
 
-    def project_status(self, run, document=None):
+    def project_status(self, run, document=None, report_of=None):
         """The lead's bounded read of run status, owner messages, member requests and versions."""
         result = {
             "status": autopilot_policy.project_status(self.store.db, run["id"]),
@@ -715,6 +715,22 @@ class Autopilot:
                 )
         if document is not None:
             result["document"] = self.document(run["id"], document)
+        if report_of is not None:
+            from .strategist import report_text
+
+            self.owned_member(run, report_of)
+            row = self.store.one(
+                "SELECT version,document FROM report_versions WHERE experiment_id=? AND state='ready' "
+                "ORDER BY version DESC LIMIT 1",
+                (report_of,),
+            )
+            if not row:
+                raise KeyError("this member has no ready report")
+            result["report"] = {
+                "experiment_id": report_of,
+                "version": row["version"],
+                "text": report_text(row["document"]),
+            }
         return result
 
     def owned_member(self, run, eid):
@@ -740,7 +756,7 @@ class Autopilot:
             raise Conflict("unknown Autopilot lead action")
         run = self.run(run_id=run_id)
         if name == "project_status":
-            return self.project_status(run, args.document)
+            return self.project_status(run, args.document, str(args.report_of) if args.report_of else None)
         request_id = str(args.request_id)
         payload = {"name": name, "arguments": args.model_dump(mode="json")}
         author = "agent:" + action_id

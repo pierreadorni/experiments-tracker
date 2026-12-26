@@ -22,6 +22,7 @@ class Request(StrictModel):
 
 class ProjectStatus(Request):
     document: str | None = Field(default=None, max_length=100)
+    report_of: UUID | None = None
 
 
 class CreateExperiment(Request):
@@ -85,7 +86,7 @@ MODELS = {
     "approve_experiment_objective": ApproveObjective,
 }
 DESCRIPTIONS = {
-    "project_status": "Read the run, calendar, members, pending questions and objectives, document versions and member report versions; optionally one document's latest text. Repeating a request_id is the same read.",
+    "project_status": "Read the run, calendar, members, pending questions and objectives, document versions and member report versions; optionally one document's latest text, or with report_of one member's latest report text. Repeating a request_id is the same read.",
     "create_experiment": "Delegate one question to a new member experiment within the calendar, open-experiment limit and writing-phase purpose; never submit compute yourself.",
     "message_experiment": "Send bounded steering to one member experiment; it reaches the member's next turn.",
     "answer_experiment_question": "Answer one member's exact pending question. Use approve_experiment_objective for objective approvals.",
