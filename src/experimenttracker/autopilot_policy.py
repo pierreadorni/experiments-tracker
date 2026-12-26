@@ -10,7 +10,7 @@ count toward ``max_open_experiments``.
 import json
 from uuid import NAMESPACE_URL, uuid5
 
-from . import clock
+from . import clock, paper
 from .autopilot_budget import WEEK
 from .quota import Decision
 from .store import Conflict
@@ -122,7 +122,8 @@ PHASE_GUIDANCE = {
         "Foundation phase: find usable data, models and literature quickly and state a first "
         "falsifiable question. Do not wait for a perfect protocol; the first result teaches more. "
         "Read the venue's author rules and save them as document 'guidelines': page limit and what "
-        "it counts, template, deadline, anonymity and AI-disclosure rules, each with its source."
+        "it counts, template, deadline, anonymity and AI-disclosure rules, each with its source. "
+        "When a line of work ends, explain what it showed and start the next most informative question."
     ),
     "main_argument": (
         "Main-argument phase: explore until a claim holds. After every result, explain it with "
@@ -130,26 +131,45 @@ PHASE_GUIDANCE = {
         "by how much it could change the project's direction per GPU-hour. Keep the open "
         "experiment slots busy. A negative or null result is evidence, not a stopping point: "
         "when a line stalls, consider changing the task, the claim or the framing, since a "
-        "method that does not help one task may matter for another."
+        "method that does not help one task may matter for another. When a line of work ends, "
+        "explain what it showed and what it leaves unexplained, then start the next most "
+        "informative question."
     ),
     "ablations": (
         "Ablations phase: strengthen the main claim. List what a reviewer would attack "
         "(controls, baselines, seeds, untouched data, alternative explanations) and test the "
         "most damaging point first. Change the claim only when an ablation breaks it. The paper "
         "argues one claim: add a result only when it supports, bounds or threatens that claim, and "
-        "cut what it replaces. The ledger, not the paper, records everything that was run."
+        "cut what it replaces. The ledger, not the paper, records everything that was run. "
+        "When an ablation ends, say what it changes in the claim, then test the next most damaging "
+        "point. Draft the paper now, in the venue's template and with its figures: a published draft "
+        "shows what is missing while there is still time to run it."
     ),
     "writing": (
-        "Writing phase: rewrite the paper around the latest strategy note's claim and paper plan, "
+        "Writing phase: the work left is the paper, not new questions. Rewrite it around the latest "
+        "strategy note's claim and paper plan, "
         "inside the venue limits in document 'guidelines'. Rewrite, do not append: leave out every "
         "result the argument does not need. It needs an introduction that motivates the claim, "
-        "related work, figures made from saved results, and limitations. Run only correctness and "
+        "related work, figures made from saved results, and limitations. After each publication, fix "
+        "what the paper line in the project status still lacks or shows. Run only correctness and "
         "essential checks. End with done once the report and paper are ready for review."
     ),
 }
+PAPER_GUIDANCE = (
+    "Keep the paper as one folder in your worktree, such as paper/: the .tex, the .bib, the figures and "
+    "the venue template's .cls and .bst, which this host may not have. Take the template from the venue's "
+    "official download, and any class file it leaves out from CTAN. project_status with report_of lists a "
+    "member's figure files. Publish the folder with publish_paper after each substantial change: the "
+    "tracker compiles and counts it, and that version is the only official paper. Then look at the "
+    "returned page images as a reader would, and correct figures that are misaligned, unreadable or "
+    "overlapping.\n"
+)
 LEDGER = "ledger"
+# The Strategist reads this much of the ledger, so a longer one is read by nobody whole.
+MAX_LEDGER = 12000
 LEDGER_GUIDANCE = (
-    "Keep the research ledger current with update_document name 'ledger' after every result: "
+    "Keep the research ledger current with update_document name 'ledger' after every result, as a "
+    f"rewrite of at most {MAX_LEDGER} characters with the essentials in the first 6000: "
     "the current claim, hypotheses and their status, results not yet explained with competing "
     "explanations, and candidate directions with their cost and what each could change. It "
     "opens every turn, so another agent must be able to continue from it alone. A Strategist "
@@ -186,7 +206,15 @@ def lead_context(db, run_id, now=None):
             "Document 'guidelines' is missing. Read the venue rules now and save its page limit, "
             f"template, deadline and disclosure rules: {links}\n"
         )
-    return guidance + LEDGER_GUIDANCE, ledger["content"] if ledger else None
+    if phase in ("ablations", "writing"):
+        guidance += PAPER_GUIDANCE
+    guidance += LEDGER_GUIDANCE
+    if ledger and len(ledger["content"]) > MAX_LEDGER:
+        guidance += (
+            f"The saved ledger has {len(ledger['content'])} characters, over the limit. Rewrite it this "
+            "turn as the current state; its earlier versions stay readable with project_status.\n"
+        )
+    return guidance, ledger["content"] if ledger else None
 
 
 def project_status(db, run_id, now=None):
@@ -219,6 +247,8 @@ def project_status(db, run_id, now=None):
     if converged(db, run_id, policy, now, run["borrowed_percent"]):
         lines.append("Exploration is closed by the strategy note: write the paper")
     lines.append(_strategy_line(db, run_id))
+    if schedule["phase"] != "foundation":
+        lines.append(paper.status_line(db, run_id))
     total = db.execute("SELECT COUNT(*) FROM autopilot_members WHERE run_id=?", (run_id,)).fetchone()[0]
     if total > len(members):
         lines.append(f"Members: {total}; the open and {len(members)} newest are listed")
@@ -287,8 +317,8 @@ def update_line(db, run_id, source_id):
         ),
         "early_done": (
             "Your turn {} ended with done, but the run continues until its writing phase "
-            "(see the calendar in project status). Treat the finished work as evidence: say what "
-            "it showed, what it leaves unexplained, and start the next most informative question"
+            "(see the calendar in project status). Treat the finished work as evidence and follow "
+            "this phase's guidance above"
         ),
     }
     template = lines.get(kind)

@@ -35,6 +35,7 @@ const now = Math.floor(Date.now() / 1000);
 const runId = randomUUID();
 const lead = leadId(runId);
 const commands = [];
+const images = new Map();
 let state = { schema_version: 1, available: true, run: null, pending_commands: [] };
 const shot = async (name) => {
   for (const [kind, width, height] of [
@@ -89,9 +90,14 @@ try {
   await page.route('**/api/projections/autopilot%3Atest-project', (route) =>
     route.fulfill({ json: projection('autopilot:test-project', state) }),
   );
-  await page.route('**/api/blobs/*', (route) =>
-    route.fulfill({ body: 'Synthetic saved note.', contentType: 'text/plain' }),
-  );
+  await page.route('**/api/blobs/*', (route) => {
+    const image = images.get(route.request().url().split('/').pop());
+    return route.fulfill(
+      image
+        ? { body: image, contentType: 'image/png' }
+        : { body: 'Synthetic saved note.', contentType: 'text/plain' },
+    );
+  });
   await page.route('**/api/commands', async (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
     const { request_id, kind, target: to, payload } = route.request().postDataJSON();
@@ -301,6 +307,72 @@ try {
   await shot('saved-record');
   await panel.getByLabel('Your answer').fill('Use only the synthetic fixture source.');
   await panel.getByRole('button', { name: 'Send answer', exact: true }).click();
+
+  // A published paper opens with its compiled pages; the other documents fold away.
+  const sheet = await browser.newPage({ viewport: { width: 794, height: 1123 } });
+  const file = (kind, name, media_type, extra = {}) => ({
+    blob_id: randomUUID(),
+    kind,
+    name,
+    size: 21,
+    sha256: null,
+    media_type,
+    available: true,
+    ...extra,
+  });
+  const pages = [1, 2, 3, 4].map((n) => file('page', `page-${n}.png`, 'image/png', { page: n }));
+  for (const item of pages) {
+    await sheet.setContent(
+      `<body style="font:14px serif;columns:2;margin:70px">${`<p>Synthetic page ${item.page}, no research. </p>`.repeat(60)}</body>`,
+    );
+    images.set(item.blob_id, await sheet.screenshot());
+  }
+  await sheet.close();
+  state = {
+    ...state,
+    run: { ...state.run, hold_reason: null },
+    notices: [],
+    paper: {
+      version: 46,
+      created_at: now,
+      compiled: true,
+      pages: 4,
+      references_page: 4,
+      words: 1650,
+      figures: 2,
+      tables: 1,
+      citations: 11,
+      todos: 0,
+      problems: ['text runs past its column in 1 places, by up to 32 pt'],
+    },
+    downloads: [
+      ...state.downloads,
+      file('file', 'paper.pdf', 'application/pdf'),
+      ...pages,
+      file('source', 'paper-source.zip', 'application/zip'),
+      file('handoff', 'autopilot-handoff.zip', 'application/zip'),
+    ],
+  };
+  await page.reload();
+  await page.getByRole('button', { name: 'Project knowledge', exact: true }).click();
+  await panel.getByRole('heading', { name: 'Paper', exact: true }).waitFor();
+  await panel.getByText('Version 46 · 4 pages · 1650 words · 2 figures').waitFor();
+  assert.equal(await panel.locator('.autopilot-pages img').count(), 4);
+  await panel.locator('.autopilot-pages img').first().scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      panel
+        .locator('.autopilot-pages img')
+        .first()
+        .evaluate((i) => i.naturalWidth),
+    )
+    .toBe(794);
+  await expect(panel.getByRole('link', { name: 'Download PDF' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'paper.tex · v1' })).toBeHidden();
+  await shot('paper');
+  await panel.getByRole('heading', { name: 'Saved documents and files' }).click();
+  await expect(panel.getByRole('button', { name: 'paper.tex · v1' })).toBeVisible();
+  await shot('paper-documents');
 
   if (errors.length) throw new Error(errors.join('\n'));
   for (const kind of ['configure', 'activate', 'pause', 'resume', 'message', 'answer'])

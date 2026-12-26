@@ -3,12 +3,14 @@
 import json
 import logging
 import math
+import shutil
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from . import autopilot_policy, clock
+from . import autopilot_policy, clock, paper, stalls
 from .autopilot_budget import WEEK, Budget
 from .autopilot_models import AutopilotCommand, AutopilotPolicy
 from .autopilot_policy import calendar
+from .autopilot_tools import UpdateDocument
 from .store import Conflict, encode
 
 log = logging.getLogger(__name__)
@@ -29,6 +31,8 @@ DOCUMENTS = {
     "guidelines",
     autopilot_policy.LEDGER,
 }
+# Published only as a compiled folder, never as separate text.
+PAPER_DOCUMENTS = {"paper.tex", "references.bib"}
 
 
 def migrate(db):
@@ -294,6 +298,7 @@ class Autopilot:
             "calendar": calendar(policy, now, run["borrowed_percent"]),
             "budget": self.budget.view(project_id, policy, now),
             "documents": documents,
+            "paper": self.latest_paper(run["id"]),
             "files": self.store.rows(
                 "SELECT id,name,size,created_at FROM autopilot_files WHERE run_id=? ORDER BY created_at DESC LIMIT 20",
                 (run["id"],),
@@ -340,6 +345,10 @@ class Autopilot:
             "observed_at": now,
             "pending_commands": [],
         }
+
+    def latest_paper(self, run_id):
+        with self.store.lock:
+            return paper.latest(self.store.db, run_id)
 
     def receipt(self, request_id, project_id, payload, author):
         prior = self.store.one("SELECT * FROM autopilot_requests WHERE request_id=?", (request_id,))
@@ -650,7 +659,7 @@ class Autopilot:
         )
         return {"versions": {document.name: current + 1}}
 
-    def project_status(self, run, document=None, report_of=None):
+    def project_status(self, run, document=None, report_of=None, version=None):
         """The lead's bounded read of run status, owner messages, member requests and versions."""
         result = {
             "status": autopilot_policy.project_status(self.store.db, run["id"]),
@@ -714,7 +723,7 @@ class Autopilot:
                     }
                 )
         if document is not None:
-            result["document"] = self.document(run["id"], document)
+            result["document"] = self.document(run["id"], document, version)
         if report_of is not None:
             from .strategist import report_text
 
@@ -730,8 +739,22 @@ class Autopilot:
                 "experiment_id": report_of,
                 "version": row["version"],
                 "text": report_text(row["document"]),
+                "figures": self.figures(report_of),
             }
         return result
+
+    def figures(self, eid):
+        """The sealed files of one member's registered figures, so the paper can use them."""
+        return [
+            {"path": row["path"], "caption": row["caption"]}
+            for row in self.store.rows(
+                "SELECT a.path,json_extract(v.payload,'$.caption') AS caption FROM events v "
+                "JOIN artifacts a ON a.id=json_extract(v.payload,'$.artifact_id') "
+                "WHERE v.experiment_id=? AND v.kind='research_figure_registered' AND a.local_valid=1 "
+                "ORDER BY v.seq DESC LIMIT 30",
+                (eid,),
+            )
+        ]
 
     def owned_member(self, run, eid):
         member = self.member(eid)
@@ -739,7 +762,64 @@ class Autopilot:
             raise Conflict("experiment is not a member of this Autopilot run")
         return member
 
-    def invoke(self, action_id, name, arguments):
+    def publish_paper(self, action_id, arguments, worktree):
+        """Compile the lead's paper folder, then save it as the next official version.
+
+        Runs in a thread: compiling takes seconds. A repeated request replays its saved
+        receipt without compiling, and a paper that does not compile saves nothing.
+        """
+        from .autopilot_tools import PublishPaper
+
+        args = PublishPaper.model_validate(arguments)
+        request_id = str(args.request_id)
+        if self.store.one("SELECT 1 FROM autopilot_requests WHERE request_id=?", (request_id,)):
+            return self.invoke(action_id, "publish_paper", arguments)
+        target = self.config.state_dir / "papers" / request_id
+        # Without a receipt, an existing folder is left from an attempt that was cut off.
+        shutil.rmtree(target, ignore_errors=True)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            text, counted = paper.build(worktree, args.folder, args.main, target)
+            return self.invoke(action_id, "publish_paper", arguments, built=(target, text, counted))
+        except BaseException:
+            if not self.store.one("SELECT 1 FROM autopilot_requests WHERE request_id=?", (request_id,)):
+                shutil.rmtree(target, ignore_errors=True)
+            raise
+
+    def save_paper(self, db, run, request_id, args, author, action_id, built):
+        """Save a compiled paper as the next ``paper.tex`` version and the run's current file."""
+        if built is None:
+            raise Conflict("the paper has not been compiled")
+        target, text, counted = built
+        current = db.execute(
+            "SELECT COALESCE(MAX(version),0) FROM autopilot_documents WHERE run_id=? AND name='paper.tex'",
+            (run["id"],),
+        ).fetchone()[0]
+        document = UpdateDocument.model_construct(
+            name="paper.tex", base_version=current, text=text, sources=args.sources
+        )
+        result = self.update_document(db, run, request_id, document, author, action_id)
+        name = paper.PDF if (target / paper.PDF).is_file() else paper.SOURCE
+        db.execute(
+            "INSERT INTO autopilot_files VALUES(?,?,?,?,?,?,?)",
+            (
+                str(uuid4()),
+                run["id"],
+                request_id,
+                name,
+                str(target / name),
+                (target / name).stat().st_size,
+                clock.now(),
+            ),
+        )
+        return {
+            **result,
+            "paper": counted,
+            "still_lacks_or_shows": paper.gaps(counted),
+            "page_images": [str(path) for path in paper.page_images(target)],
+        }
+
+    def invoke(self, action_id, name, arguments, *, built=None):
         """Apply one lead project tool for the lead's saved research action."""
         from .autopilot_tools import MODELS
 
@@ -756,7 +836,21 @@ class Autopilot:
             raise Conflict("unknown Autopilot lead action")
         run = self.run(run_id=run_id)
         if name == "project_status":
-            return self.project_status(run, args.document, str(args.report_of) if args.report_of else None)
+            return self.project_status(
+                run, args.document, str(args.report_of) if args.report_of else None, args.version
+            )
+        if name == "update_document":
+            if args.name in PAPER_DOCUMENTS:
+                raise Conflict(
+                    "the paper is published as a compiled folder: put its .tex, .bib, figures and template "
+                    "files in one folder of your worktree and call publish_paper"
+                )
+            if args.name == autopilot_policy.LEDGER and len(args.text) > autopilot_policy.MAX_LEDGER:
+                raise Conflict(
+                    f"the ledger is {len(args.text)} characters and may have at most "
+                    f"{autopilot_policy.MAX_LEDGER}: rewrite it as the current state and drop settled "
+                    "history, which stays readable in earlier versions and in the member reports"
+                )
         request_id = str(args.request_id)
         payload = {"name": name, "arguments": args.model_dump(mode="json")}
         author = "agent:" + action_id
@@ -820,6 +914,8 @@ class Autopilot:
                 )
             elif name == "update_document":
                 result = self.update_document(db, run, request_id, args, author, action_id)
+            elif name == "publish_paper":
+                result = self.save_paper(db, run, request_id, args, author, action_id, built)
             elif name == "approve_experiment_objective":
                 result = self.approve(db, run, args, author, action_id)
             elif name == "control_experiment":
@@ -962,6 +1058,7 @@ class Autopilot:
             policy = self.policy(run)
             schedule = calendar(policy, now, run["borrowed_percent"])
             with self.store.tx() as db:
+                stalls.review(self.store, db, run["id"], now)
                 # Adopt durable questions saved before member routing was introduced.
                 for row in db.execute(
                     "SELECT e.id,e.pending_request FROM experiments e JOIN autopilot_members m "

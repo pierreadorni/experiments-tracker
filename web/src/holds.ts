@@ -2,6 +2,7 @@ export function holdTitle(reason: string) {
   const titles: Record<string, string> = {
     model_unavailable: 'Selected model unavailable',
     quota_hold: 'Waiting for subscription quota',
+    turn_not_starting: 'The next agent turn keeps failing to start',
     agent_paused: 'Agent work paused',
     new_compute_paused: 'New compute paused',
     accounting_pending: 'Confirming the job outcome',
@@ -52,6 +53,7 @@ export function holdGuidance(reason: string) {
   if (
     [
       'quota_hold',
+      'turn_not_starting',
       'agent_busy',
       'compute_busy',
       'project_busy',
@@ -74,6 +76,8 @@ export function holdExplanation(reason: string) {
       'The chosen model or reasoning effort is unavailable in the managed runtime. No alternative model was used.',
     quota_hold:
       'Agent work is waiting for a fresh quota snapshot above the reserve. Compute observation continues.',
+    turn_not_starting:
+      'The next agent turn has failed to start for at least 30 minutes. It is retried every minute and clears by itself once it starts.',
     agent_paused: 'Agent work is paused. Running compute continues.',
     new_compute_paused: 'New submissions are paused. Existing scheduler jobs continue.',
     automatic_repair_pending:

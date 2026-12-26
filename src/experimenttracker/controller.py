@@ -419,7 +419,12 @@ class Controller:
                 from .autopilot import Autopilot
 
                 # The service replays a saved receipt, then checks the action's control revision.
-                return Autopilot(wf.store, wf.config).invoke(action["id"], name, args)
+                service = Autopilot(wf.store, wf.config)
+                if name == "publish_paper":
+                    # Compiling takes seconds; keep the controller responsive to other turns.
+                    worktree = await wf.finish_threaded(wf.workspaces.branch_checkout, eid)
+                    return await wf.finish_threaded(service.publish_paper, action["id"], args, worktree)
+                return service.invoke(action["id"], name, args)
             run = wf.store.one("SELECT control_revision FROM autopilot_runs WHERE id=?", (lead,))
             if not run or action["autopilot_control_revision"] != run["control_revision"]:
                 raise ValueError("project turn authority changed; refresh at a safe continuation")

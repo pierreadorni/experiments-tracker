@@ -22,6 +22,7 @@ from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from ..maintenance import blocked
 from ..quota import observed_denial
+from ..stalls import HOLD, Unsent
 from . import wakeups
 from .checkpoints import latest_checkpoint
 from .prompt import TurnEnd, with_checkpoint
@@ -79,6 +80,7 @@ class ResearchDispatch:
         self.workflow = workflow
         self.store = workflow.store
         self.complete = complete
+        self.unsent = Unsent()
 
     async def advance(self):
         """Offer every eligible pending research row; the pool owns selection."""
@@ -88,6 +90,8 @@ class ResearchDispatch:
         ):
             try:
                 if blocked(self.store) or self._live(action["experiment_id"]) is None:
+                    continue
+                if self.unsent.waiting(action["id"]):
                     continue
                 # A turn that fresh quota refuses would claim its connection on every pass
                 # only to stop at the dispatch gate, starving any turn bound to the same
@@ -278,7 +282,7 @@ class ResearchDispatch:
                     expected=expected,
                 )
                 db.execute("UPDATE experiments SET thread_id=? WHERE id=?", (resumed, eid))
-                if experiment["hold_reason"] == "quota_hold" or (
+                if experiment["hold_reason"] in ("quota_hold", HOLD) or (
                     experiment["hold_reason"] == "agent_dispatch_uncertain"
                     and experiment["error"] == wakeups.NOT_STARTED
                 ):
@@ -298,6 +302,7 @@ class ResearchDispatch:
                         **({"rotated_from_thread_id": thread_id} if rotate else {}),
                     },
                 )
+            self.unsent.started(action["id"])
             private_prompt = seeded
             turn_id = await slot.agent.begin(
                 resumed, prompt, TurnEnd.model_json_schema(), workspace=workspace
@@ -342,3 +347,5 @@ class ResearchDispatch:
                 else _text(exc)
             )
             self.workflow._action_state(action["id"], state, error=error, expected=current)
+            if state == "pending":
+                self.unsent.failed(self.store, action, error)

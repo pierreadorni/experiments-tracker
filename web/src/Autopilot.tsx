@@ -9,6 +9,7 @@ import {
   send as sendCommand,
   usePendingCommands,
 } from './relay';
+import { Paper, type PaperView } from './Paper';
 import { Spinner } from './Spinner';
 import type { Status } from './types';
 
@@ -83,10 +84,13 @@ type View = {
     anomalies: { intent_id: string; reason: string }[];
   };
   documents?: { name: string; version: number }[];
+  // Absent from executors that predate compiled papers.
+  paper?: PaperView | null;
   files?: { id: string; name: string; created_at: number }[];
   downloads?: {
     blob_id: string;
-    kind: 'document' | 'file' | 'handoff';
+    kind: 'document' | 'file' | 'page' | 'source' | 'handoff';
+    page?: number;
     name: string;
     version?: number;
     size: number;
@@ -961,6 +965,11 @@ export function Autopilot({
               </li>
             ))}
           </ol>
+          <Paper
+            paper={view?.paper}
+            files={view?.downloads || []}
+            saved={(at) => date(at, policy.timezone)}
+          />
           {!['stopped', 'completed'].includes(run.status) && (
             <section aria-labelledby="autopilot-reserve-heading">
               <h3 id="autopilot-reserve-heading">Subscription reserve</h3>
@@ -1153,9 +1162,20 @@ export function Autopilot({
               </ul>
             </section>
           )}
+          {run.handoff && (
+            <p className="notice">
+              {run.status === 'handoff_ready'
+                ? 'Controller reports a review-ready draft.'
+                : 'Handoff includes known gaps and missing deliverables.'}{' '}
+              Researcher judgment is required before submission.
+            </p>
+          )}
           {!!(view?.documents?.length || view?.downloads?.length) && (
-            <section>
-              <h3>Saved documents and files</h3>
+            <details className="autopilot-disclosure" open={!view?.paper}>
+              <summary>
+                <h3>Saved documents and files</h3>
+                <ChevronDown size={14} className="autopilot-disclosure-marker" />
+              </summary>
               <ul className="autopilot-documents">
                 {view?.documents?.map((d) => {
                   const file = download('document', d.name);
@@ -1204,21 +1224,6 @@ export function Autopilot({
                   </button>
                 </details>
               )}
-              {(() => {
-                const paper = download('file');
-                return paper?.available ? (
-                  <a
-                    className="secondary"
-                    href={`/api/blobs/${paper.blob_id}`}
-                    download="paper.pdf"
-                  >
-                    <Download size={16} />
-                    Download saved paper
-                  </a>
-                ) : paper ? (
-                  <p className="muted">The saved paper is unavailable for download.</p>
-                ) : null;
-              })()}
               {download('handoff')?.available && (
                 <a
                   className="secondary"
@@ -1229,15 +1234,7 @@ export function Autopilot({
                   Download current handoff
                 </a>
               )}
-              {run.handoff && (
-                <p className="notice">
-                  {run.status === 'handoff_ready'
-                    ? 'Controller reports a review-ready draft.'
-                    : 'Handoff includes known gaps and missing deliverables.'}{' '}
-                  Researcher judgment is required before submission.
-                </p>
-              )}
-            </section>
+            </details>
           )}
           {!control && !['draft', 'completed', 'stopped'].includes(run.status) && (
             <section className="autopilot-guidance" aria-labelledby="autopilot-guidance-heading">

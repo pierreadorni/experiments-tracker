@@ -253,13 +253,13 @@ def test_lead_tools_replay_scoping_and_stale_documents(runtime, monkeypatch):
         service.invoke(identity, "create_experiment", {**arguments, "brief": "Different"})
     with pytest.raises(Conflict, match="handoff"):
         create(service, identity, estimated_finish_at=policy().handoff_at + 1)
-    document = {"name": "paper.tex", "base_version": 0, "text": "Synthetic draft. TODO: no research."}
-    assert tool(service, identity, "update_document", **document)["versions"] == {"paper.tex": 1}
+    document = {"name": "claims", "base_version": 0, "text": "Synthetic draft. TODO: no research."}
+    assert tool(service, identity, "update_document", **document)["versions"] == {"claims": 1}
     with pytest.raises(Conflict, match="stale"):
         tool(service, identity, "update_document", **{**document, "text": "Overwrite old draft"})
-    assert service.document(run["id"], "paper.tex", 1)["content"].startswith("Synthetic")
-    status = tool(service, identity, "project_status", document="paper.tex")
-    assert status["documents"] == {"paper.tex": 1} and status["document"]["version"] == 1
+    assert service.document(run["id"], "claims", 1)["content"].startswith("Synthetic")
+    status = tool(service, identity, "project_status", document="claims")
+    assert status["documents"] == {"claims": 1} and status["document"]["version"] == 1
     for retired in ("update_backlog", "record_decision", "compile_manuscript", "submit_job"):
         with pytest.raises(Conflict, match="allowlist"):
             service.invoke(identity, retired, {})

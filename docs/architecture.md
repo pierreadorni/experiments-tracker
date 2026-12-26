@@ -86,7 +86,7 @@ Autopilot is opt-in per project. Activating a run creates a lead experiment, a
 contract-4 experiment with a deterministic id and the marker
 `contract.autopilot_lead.run_id`. The lead has project tools instead of compute
 tools: `project_status`, `create_experiment`, `message_experiment`,
-`control_experiment`, `request_integration`, `update_document` and
+`control_experiment`, `request_integration`, `update_document`, `publish_paper` and
 `approve_experiment_objective`, plus `cluster_info`, `save_checkpoint`,
 `update_report` and `ask_owner`. It wakes once per burst of project updates
 (member approval requests, completions and failures, owner messages, policy
@@ -97,12 +97,36 @@ under an older release reopens on the next project update.
 Every lead turn opens with guidance for the current calendar phase, the count of
 open member experiments, and the run's research ledger: the `ledger` project
 document, which the lead keeps current with `update_document` (claim, hypotheses,
-unexplained results, candidate directions) and which is shown up to 6 KB.
+unexplained results, candidate directions) and which is shown up to 6 KB. The ledger is
+rewritten, not appended to: a version over 12,000 characters (`MAX_LEDGER`) is refused,
+and earlier versions stay readable with `project_status`. The instruction to start the
+next question belongs to the exploring phases only, so a converged or writing run is
+never told to look for new work.
+
+The paper is one folder in the lead's worktree, with its own class and style files,
+published whole with `publish_paper` (`paper.py`). The tracker copies the folder without
+links or build products, runs pdflatex and BibTeX on the copy with shell escape off, file
+access confined to the copy and the TeX installation, and one 90-second deadline, renders
+the pages with Ghostscript, and saves the result under `state_dir/papers/<request id>/`.
+A folder that does not compile returns its LaTeX errors and publishes nothing, so the last
+good version stays official; `update_document` refuses the paper's text. The `paper.tex`
+document keeps the flattened source for the Strategist. Pages, figures, citations, TODO
+marks and visible problems are counted from the source and the log, and appear in every
+project status, so the lead and the Strategist both see a paper without figures. The web
+app shows the page images with the PDF and the sources, and the handoff archive holds the
+folder. On a host without pdflatex the sources are saved uncompiled and marked so.
+
+A turn that fails before it is sent stays queued. After five failures it is retried once a
+minute, and after 30 minutes the owner is told once (`stalls.py`): a `stalled` run notice
+for Autopilot work, which mutes do not silence, or the `turn_not_starting` hold for any
+other experiment. Three failed Strategist sessions in a row raise the same notice. All
+clear by themselves when the turn runs.
 
 A Strategist decides the run's direction (T5.11). From main argument until the
 handoff, a session is queued when there is news (a finished member, a calendar
 boundary, an owner message, a refused lead `done`) and at least four hours have
-passed since the last one, or weekly when nothing happens. Each session is one
+passed since the last one, or weekly when nothing happens. A failed session is asked
+again after the same four hours. Each session is one
 `agent_actions` row with phase `strategist` on the lead experiment: its exact
 prompt (policy, calendar, status, ledger, claims, weekly report, literature, venue
 rules, the paper draft with counted properties, its previous note, its decision

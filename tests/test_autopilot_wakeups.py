@@ -347,7 +347,9 @@ def test_each_lead_turn_opens_with_its_phase_guidance_and_ledger(runtime, monkey
 
     clock.advance(int(8.5 * WEEK))
     prompt = wake_lead(service, run, lead, clock)
-    assert "Writing phase: rewrite the paper around the latest strategy note's claim" in prompt
+    assert "Writing phase: the work left is the paper, not new questions." in prompt
+    assert "start the next most informative question" not in prompt
+    assert "Paper: no draft yet" in prompt and "publish_paper" in prompt
     assert "Main-argument phase" not in prompt
 
 

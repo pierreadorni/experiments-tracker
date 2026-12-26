@@ -36,7 +36,7 @@ MAX_OBLIGATIONS_BYTES = 800
 
 MAX_APPROVAL_CONTEXT_BYTES = 5500
 # An Autopilot lead's project status shares the same turn budget.
-MAX_PROJECT_STATUS_BYTES = 1600
+MAX_PROJECT_STATUS_BYTES = 2200
 # The lead's research ledger opens every lead turn; project_status reads the full text.
 MAX_LEDGER_BYTES = 6000
 _LEDGER_TRUNCATED = " [truncated] Read the full ledger with project_status document='ledger'."
@@ -48,8 +48,7 @@ LEAD_ROLE = (
     "Project updates in RECENT EVENTS name what changed; project_status has the details.\n"
     "Answer pending member questions with answer_experiment_question. Use approve_experiment_objective "
     "for authorized objectives. Ask the owner only for decisions that require their authority or input.\n"
-    "The run lasts until its writing phase and done is refused before then. When a line of work ends, "
-    "explain what it showed and what it leaves unexplained, then start the next most informative question.\n"
+    "The run lasts until its writing phase and done is refused before then.\n"
 )
 
 DEFERRED_CHECKPOINT = "[saved notebook text is not copied into a follow-up turn]"

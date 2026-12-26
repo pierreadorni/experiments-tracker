@@ -134,6 +134,10 @@ rollback: prefer a compatible forward fix.
 
 ## Autopilot
 
+Compiled papers need `pdflatex`, `bibtex` and, for the page images, Ghostscript (`gs`) on
+the executor host. Venue class files need no installation: the lead keeps them in the
+paper folder.
+
 Configure Autopilot in the project's Autopilot view: subject, scope, dates,
 open-experiment limit, approval envelope and subscription reserves. Saving a draft
 starts nothing; activating the run records the researcher's authorization and creates the

@@ -10,13 +10,12 @@ run decides its own direction.
 """
 
 import json
-import re
 from typing import Literal
 from uuid import uuid4
 
 from pydantic import Field, model_validator
 
-from . import autopilot_policy, clock
+from . import autopilot_policy, clock, paper
 from .autopilot_budget import WEEK
 from .autopilot_models import AutopilotPolicy
 from .config import StrictModel
@@ -77,23 +76,6 @@ def closing(policy, now, borrowed=0):
     if autopilot_policy.calendar(policy, now, borrowed)["phase"] == "writing":
         return "write"
     return "either" if now >= autopilot_policy.converge_from(policy, borrowed) else "explore"
-
-
-def paper_facts(text):
-    """Countable properties of the LaTeX draft, so no agent has to judge or remember them."""
-    body = re.sub(r"(?<!\\)%.*", "", text)
-    cites = {
-        key.strip()
-        for group in re.findall(r"\\cite\w*\*?(?:\[[^\]]*\])*\{([^}]*)\}", body)
-        for key in group.split(",")
-        if key.strip()
-    }
-    words = len(re.findall(r"[A-Za-z][A-Za-z'-]+", re.sub(r"\\[A-Za-z]+\*?", " ", body)))
-    figures, tables = body.count("\\includegraphics"), body.count("\\begin{table")
-    return (
-        f"about {words} words, {figures} figures, {tables} tables, "
-        f"{len(cites)} distinct citations, {body.count('TODO')} TODO marks"
-    )
 
 
 ROLE = """STRATEGIST SESSION
@@ -217,9 +199,13 @@ def _paper(db, run_id):
     row = _document(db, run_id, "paper.tex")
     if not row:
         return "\nPAPER DRAFT\nNo draft yet.\n"
+    counted = paper.latest(db, run_id)
+    lacks = "; ".join(paper.gaps(counted))
     return (
-        f"\nPAPER DRAFT (version {row['version']}; counted by the tracker: {paper_facts(row['content'])})\n"
-        f"{_fit(row['content'], MAX_PAPER_BYTES)}\n"
+        f"\nPAPER DRAFT (version {row['version']}; counted by the tracker: {paper.describe(counted)})\n"
+        + (f"Still lacks or shows: {lacks}\n" if lacks else "")
+        + ("" if counted["compiled"] else "The tracker has not compiled this version.\n")
+        + f"{_fit(row['content'], MAX_PAPER_BYTES)}\n"
     )
 
 
@@ -426,6 +412,8 @@ def due(db, run_id, now=None):
     )
     if now - since < (WRITING_INTERVAL if writing else MIN_INTERVAL):
         return None
+    if last["state"] == "failed":
+        return "the last session failed"  # the news it was queued for is still unanswered
     if (
         writing
         and db.execute(

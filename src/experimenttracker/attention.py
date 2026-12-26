@@ -27,6 +27,7 @@ OWNER_HOLDS = {
     "agent_dispatch_uncertain": "Agent turn outcome needs checking",
     "submission_uncertain": "Job submission outcome needs checking",
     "agent_unavailable": "Agent runtime unavailable",
+    "turn_not_starting": "The next agent turn keeps failing to start",
     "agent_session_unavailable": "Experiment conversation unavailable",
     "cancellation_unconfirmed": "Cancellation not confirmed",
 }

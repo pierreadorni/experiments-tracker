@@ -89,7 +89,7 @@ NOTIFY_TARGETS_MAX = 50
 
 
 def autopilot_notification(project_id, view):
-    """One push per researcher_input or handoff notice, to every device following all
+    """One push per researcher_input, handoff or stalled notice, to every device following all
     experiments and to devices following one of the run's experiments.
 
     The newest such notice, resolved or not, names the fingerprint: resolving it never
@@ -98,7 +98,7 @@ def autopilot_notification(project_id, view):
     if not (view.get("policy") or {}).get("notifications"):
         return None
     notices = sorted(
-        (n for n in view.get("notices") or [] if n.get("kind") in ("researcher_input", "handoff")),
+        (n for n in view.get("notices") or [] if n.get("kind") in ("researcher_input", "handoff", "stalled")),
         key=lambda n: n.get("created_at") or 0,
         reverse=True,
     )

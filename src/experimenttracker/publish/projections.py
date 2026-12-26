@@ -19,13 +19,47 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from .. import attention, clock
+from .. import attention, clock, paper
 from ..knowledge import Knowledge
 from ..store import public_projection
 from .notifications import autopilot_notification
 
 BLOB_MAX = 10 * 1024 * 1024  # the Worker's relay blob cap
+HANDOFF_PAPER_MAX = 8 * 1024 * 1024  # leaves room for the documents under BLOB_MAX
 _FILE_SHA = {}  # (path, size, mtime_ns) -> sha256, so an unchanged paper is hashed once
+
+
+def _file_identity(path, expected=None):
+    """The size and sha256 of one saved file; the sha is None when it cannot be published."""
+    try:
+        if not path.is_file() or path.is_symlink():
+            return None, None
+        stat = path.stat()
+        if stat.st_size > BLOB_MAX or expected not in (None, stat.st_size):
+            return stat.st_size, None
+        mark = (str(path), stat.st_size, stat.st_mtime_ns)
+        if mark not in _FILE_SHA:
+            _FILE_SHA[mark] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return stat.st_size, _FILE_SHA[mark]
+    except OSError:
+        return None, None
+
+
+def _paper_files(source, pdf):
+    """The published paper's sources and PDF for the handoff, unless they would overfill it."""
+    files = []
+    try:
+        with zipfile.ZipFile(source) as archive:
+            entries = archive.infolist()
+            total = sum(e.file_size for e in entries) + (pdf.stat().st_size if pdf != source else 0)
+            if total > HANDOFF_PAPER_MAX:
+                return []
+            files = [(e.filename, archive.read(e)) for e in entries]
+        if pdf != source:
+            files.append((paper.PDF, pdf.read_bytes()))
+    except (OSError, zipfile.BadZipFile):
+        return []
+    return files
 
 
 def _blob_id(kind, *parts):
@@ -325,33 +359,53 @@ class Projections:
                 lambda data=data: data,
                 version=doc["version"],
             )
-        paper = self.store.one(
+        saved = self.store.one(
             "SELECT * FROM autopilot_files WHERE run_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
             (run["id"],),
         )
-        if paper:
-            path = Path(paper["path"])
-            size = sha = None
-            try:
-                if path.is_file() and not path.is_symlink():
-                    stat = path.stat()
-                    size = stat.st_size
-                    if size == paper["size"] and size <= BLOB_MAX:
-                        mark = (str(path), size, stat.st_mtime_ns)
-                        if mark not in _FILE_SHA:
-                            _FILE_SHA[mark] = hashlib.sha256(path.read_bytes()).hexdigest()
-                        sha = _FILE_SHA[mark]
-            except OSError:
-                sha = None
-            add(
-                _blob_id("file", paper["id"]),
-                "file",
-                "paper.pdf",
-                size if size is not None else paper["size"],
-                sha,
-                "application/pdf",
-                lambda path=path: path.read_bytes(),
-            )
+        source = None  # the folder of a paper published with ``publish_paper``
+        if saved:
+            path = Path(saved["path"])
+            source = path.with_name(paper.SOURCE)
+            if path != source:
+                size, sha = _file_identity(path, saved["size"])
+                add(
+                    _blob_id("file", saved["id"]),
+                    "file",
+                    paper.PDF,
+                    size if size is not None else saved["size"],
+                    sha,
+                    "application/pdf",
+                    lambda path=path: path.read_bytes(),
+                )
+            for number in range(1, paper.MAX_PAGES + 1):
+                page = path.with_name(paper.page_name(number))
+                size, sha = _file_identity(page)
+                if size is None:
+                    break
+                add(
+                    _blob_id("page", saved["id"], number),
+                    "page",
+                    page.name,
+                    size,
+                    sha,
+                    "image/png",
+                    lambda page=page: page.read_bytes(),
+                    page=number,
+                )
+            size, sha = _file_identity(source)
+            if size is None:
+                source = None
+            else:
+                add(
+                    _blob_id("source", saved["id"]),
+                    "source",
+                    paper.SOURCE,
+                    size,
+                    sha,
+                    "application/zip",
+                    lambda source=source: source.read_bytes(),
+                )
         handoff = json.loads(run["handoff"]) if run["handoff"] else {}
         included = handoff.get("documents") or documents
         archive = io.BytesIO()
@@ -364,7 +418,12 @@ class Projections:
                 "handoff.json",
                 run["handoff"] or '{"incomplete":true,"summary":"Working draft; no handoff judgment yet"}',
             )
+            bundled = _paper_files(source, Path(saved["path"])) if source else []
+            for name, data in bundled:
+                put("paper/" + name, data)
             for doc in included:
+                if bundled and doc["name"] in ("paper.tex", "references.bib"):
+                    continue  # the paper folder holds the compiled version of both
                 data = contents.get((doc["name"], doc["version"]))
                 if data is None:
                     row = self.store.one(
@@ -375,8 +434,12 @@ class Projections:
                 put(doc["name"], data)
             put(
                 "BUILD.txt",
-                "Working source draft. Compile paper.tex with pdflatex -no-shell-escape.\n"
-                "Missing results remain TODOs; researcher review is required.\n",
+                (
+                    "paper/ holds the published paper: its PDF and the sources it was compiled from.\n"
+                    if bundled
+                    else "Working source draft. Compile paper.tex with pdflatex -no-shell-escape.\n"
+                )
+                + "Missing results remain TODOs; researcher review is required.\n",
             )
         data = archive.getvalue()
         sha = hashlib.sha256(data).hexdigest()
