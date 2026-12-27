@@ -354,8 +354,8 @@ def project_update(store, db, run_id, source_id, *, now=None):
     """Wake a run's lead once per exact project event, in the caller's transaction.
 
     A draft, stopped or completed run, or a lead that is missing, deleted or terminal,
-    records nothing, except that a lead which completed before the writing phase
-    reopens. A paused run's wakeups are saved and stay unconsumed until the
+    records nothing, except that a completed lead reopens when its run may not finish yet
+    or the owner writes to it. A paused run's wakeups are saved and stay unconsumed until the
     run admits the lead's next turn again.
     """
     from ..autopilot_policy import lead_id, lead_may_finish
@@ -368,7 +368,7 @@ def project_update(store, db, run_id, source_id, *, now=None):
         lead is not None
         and lead["deleted_at"] is None
         and lead["phase"] == "complete"
-        and not lead_may_finish(db, run_id, now)
+        and (source_id.startswith("message:") or not lead_may_finish(db, run_id, now))
     ):
         # A lead that finished before the writing phase returns to the live contract 4
         # phase on the next project event, so that event wakes it.

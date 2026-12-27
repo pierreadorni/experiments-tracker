@@ -90,10 +90,12 @@ tools: `project_status`, `create_experiment`, `message_experiment`,
 `approve_experiment_objective`, plus `cluster_info`, `save_checkpoint`,
 `update_report` and `ask_owner`. It wakes once per burst of project updates
 (member approval requests, completions and failures, owner messages, policy
-revisions, calendar boundaries, deadlines). The run lasts until its writing
-phase: a lead turn that ends with `done` earlier is accepted, but the lead stays
-live and is woken once to choose its next question. A lead that completed early
-under an older release reopens on the next project update.
+revisions, calendar boundaries, deadlines). The run lasts until its
+paper passes review in the writing phase, or until the handoff: a lead turn that ends
+with `done` earlier is accepted, but the lead stays live. While the paper is being
+written, `done` on an unreviewed version asks for its review; otherwise the lead is
+woken once to continue. A lead that completed too early reopens on the next project
+update, and a finished one reopens when the owner writes to it.
 Every lead turn opens with guidance for the current calendar phase, the count of
 open member experiments, and the run's research ledger: the `ledger` project
 document, which the lead keeps current with `update_document` (claim, hypotheses,
@@ -146,7 +148,17 @@ carries a paper plan instead of directions. From then on the lead gets the writi
 guidance and `create_experiment` accepts only writing purposes; a later note can
 reopen exploration before the writing phase starts, and so can an owner who moves
 the deadline back. While writing, a session is also queued when the paper draft
-changed, at most every twelve hours. Each note states the claim and its biggest
+changed, at most every six hours.
+
+The same session reviews the paper. It receives the page images of the newest compiled
+version as image inputs, saved with the version number beside the prompt, and gives a
+verdict: `ready`, or `major_revision` with up to six blocking points, which open the
+lead's following turns and are shown in the web app. Only `ready` on the newest version
+lets `done` end the run, so neither the lead's own judgment nor a later edit can. A
+submitted paper is reviewed two hours after the last session (`REVIEW_INTERVAL`). The
+tracker counts defects only; a threshold on citations or figures would become a target.
+
+Each note states the claim and its biggest
 weakness in plain sentences, which the web app shows as the run's current state.
 
 The policy (calendar, open-experiment limit, approval envelope, subscription

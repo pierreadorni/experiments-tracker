@@ -23,7 +23,7 @@ import json
 
 from pydantic import ValidationError
 
-from .. import autopilot_policy
+from .. import autopilot_policy, strategist
 from ..codex_client import NeedsAttention, TerminalTurnError
 from ..core import action_obligations
 from ..store import encode
@@ -275,10 +275,11 @@ def _lead_failure(db, eid, action_id):
 
 
 def _early_lead_done(store, db, expected):
-    """Keep an Autopilot lead researching when it ends with ``done`` before the writing phase.
+    """Keep an Autopilot lead working when it ends with ``done`` before its run may finish.
 
-    The turn stays completed and the lead stays in research. It is woken once to choose
-    its next question; a second ``done`` in a row waits for the next project event.
+    The turn stays completed and the lead stays in research. While the paper is being
+    written, ``done`` on an unreviewed version asks for its review, whose note wakes the
+    lead. Otherwise it is woken once; a second ``done`` in a row waits for the next event.
     """
     eid = expected["experiment_id"]
     row = db.execute(
@@ -288,10 +289,14 @@ def _early_lead_done(store, db, expected):
     if row is None or row["run_id"] is None or autopilot_policy.lead_may_finish(db, row["run_id"]):
         return False
     store.emit(db, eid, "autopilot_lead_done_refused", {"action_id": expected["id"]})
+    if strategist.awaiting_review(db, row["run_id"]):
+        return True
     previous = db.execute(
         "SELECT result FROM agent_actions WHERE experiment_id=? AND id!=? AND phase='research' AND state='completed' "
-        "ORDER BY created_at DESC,rowid DESC LIMIT 1",
-        (eid, expected["id"]),
+        # A Strategist note in between is new work, so the next done is not a repeat.
+        "AND created_at>COALESCE((SELECT MAX(updated_at) FROM agent_actions WHERE experiment_id=? "
+        "AND phase='strategist' AND state='completed'),0) ORDER BY created_at DESC,rowid DESC LIMIT 1",
+        (eid, expected["id"], eid),
     ).fetchone()
     if not (previous and json.loads(previous["result"] or "{}").get("status") == "done"):
         wakeups.project_update(store, db, row["run_id"], f"early_done:{expected['id']}")

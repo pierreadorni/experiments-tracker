@@ -87,7 +87,7 @@ def test_counts_read_the_included_files_and_ignore_comments(tmp_path):
     drawn = r"\begin{figure}\begin{tikzpicture}\end{tikzpicture}\end{figure}"
     assert paper.facts(drawn)["figures"] == 1
     assert paper.facts(drawn + r"\begin{figure*}\includegraphics{a}\includegraphics{b}")["figures"] == 2
-    assert paper.gaps(counted) == ["no figures", "only 2 works cited", "1 TODO marks"]
+    assert paper.gaps(counted) == ["no figures", "1 TODO marks"]
 
 
 def test_a_log_gives_errors_with_their_line_and_visible_problems():
@@ -157,7 +157,7 @@ def test_a_published_paper_is_the_one_official_version(runtime, monkeypatch, tmp
     first = request()
     receipt = service.publish_paper(identity, first, tmp_path)
     assert receipt["versions"] == {"paper.tex": 1} and receipt["paper"]["pages"] == 2
-    assert receipt["still_lacks_or_shows"] == ["only 1 works cited"]
+    assert receipt["still_lacks_or_shows"] == [] and "not quality" in receipt["readiness"]
     assert [name.rpartition("/")[2] for name in receipt["page_images"]] == ["page-1.png", "page-2.png"]
     # A replay adopts the receipt without compiling again.
     assert service.publish_paper(identity, first, tmp_path) == receipt and len(calls) == 1
@@ -169,7 +169,7 @@ def test_a_published_paper_is_the_one_official_version(runtime, monkeypatch, tmp
     with store.tx() as db:
         status = autopilot_policy.project_status(db, run["id"])
         assert "Paper: version 2, 2 pages (the reference list starts on page 2)" in status
-        assert "Paper still lacks or shows: only 1 works cited" in status
+        assert "Paper still lacks" not in status and "Paper review: none yet" in status
         assert "counted by the tracker: 2 pages" in strategist.prompt(db, run["id"])
 
     view = Projections(store, autopilot=lambda: service).autopilot_view("test-project")
@@ -217,7 +217,7 @@ def test_a_text_only_draft_is_marked_as_never_compiled(runtime, monkeypatch):
         )
         status = autopilot_policy.project_status(db, run["id"])
     assert "never compiled by the tracker, publish its folder with publish_paper" in status
-    assert "no figures; only 0 works cited; 1 TODO marks" in status
+    assert "no figures; 1 TODO marks" in status
     assert service.view("test-project")["paper"]["compiled"] is False
 
 

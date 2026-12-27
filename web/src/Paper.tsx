@@ -12,6 +12,13 @@ export type PaperView = {
   citations: number;
   todos: number;
   problems?: string[];
+  // The Strategist's newest verdict; absent from executors that predate page reviews.
+  review?: {
+    version: number;
+    current: boolean;
+    verdict: string;
+    blockers: string[];
+  } | null;
 };
 export type PaperFile = {
   blob_id: string;
@@ -40,6 +47,7 @@ export function Paper({
   const pdf = files.find((f) => f.kind === 'file');
   const source = files.find((f) => f.kind === 'source' && f.available);
   if (!paper && !pdf) return null;
+  const review = paper?.review;
   const total = paper?.pages ?? pages.length;
   const facts = paper && [
     `Version ${paper.version}`,
@@ -103,6 +111,25 @@ export function Paper({
             </li>
           ))}
         </ol>
+      )}
+      {review && review.verdict !== 'not_reviewed' && (
+        <>
+          <p>
+            <strong>
+              {review.verdict === 'ready'
+                ? `Review: version ${review.version} is ready for your final check.`
+                : `Review: version ${review.version} needs ${count(review.blockers.length, 'major fix', 'major fixes')}.`}
+            </strong>
+            {!review.current && ' The version shown is newer and not reviewed yet.'}
+          </p>
+          {review.blockers.length > 0 && (
+            <ol>
+              {review.blockers.map((blocker) => (
+                <li key={blocker}>{blocker}</li>
+              ))}
+            </ol>
+          )}
+        </>
       )}
       {!!paper?.problems?.length && (
         <>

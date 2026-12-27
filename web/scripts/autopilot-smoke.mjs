@@ -344,6 +344,15 @@ try {
       citations: 11,
       todos: 0,
       problems: ['text runs past its column in 1 places, by up to 32 pt'],
+      review: {
+        version: 45,
+        current: false,
+        verdict: 'major_revision',
+        blockers: [
+          'No example images: render one crop pair with its two label maps and a failure.',
+          'The main comparison has no table: list each method with its baseline and interval.',
+        ],
+      },
     },
     downloads: [
       ...state.downloads,
@@ -368,6 +377,8 @@ try {
     )
     .toBe(794);
   await expect(panel.getByRole('link', { name: 'Download PDF' })).toBeVisible();
+  await expect(panel.getByText('Review: version 45 needs 2 major fixes.')).toBeVisible();
+  await expect(panel.getByText('The version shown is newer')).toBeVisible();
   await expect(panel.getByRole('button', { name: 'paper.tex · v1' })).toBeHidden();
   await shot('paper');
   await panel.getByRole('heading', { name: 'Saved documents and files' }).click();

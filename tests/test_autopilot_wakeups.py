@@ -261,7 +261,8 @@ def test_a_lead_done_before_the_writing_phase_keeps_researching(runtime, monkeyp
     clock.advance(60)
     action = follow_up_turn(store, lead)
     assert (
-        f"Your turn {first} ended with done, but the run continues until its writing phase" in action["input"]
+        f"Your turn {first} ended with done, but the run continues until its paper passes review"
+        in action["input"]
     )
     with store.tx() as db:
         db.execute(
@@ -278,9 +279,9 @@ def test_a_lead_done_before_the_writing_phase_keeps_researching(runtime, monkeyp
         assert wakeups.member_update(store, db, eid, f"complete:{eid}") is not None
 
 
-def test_a_lead_done_in_the_writing_phase_completes_the_lead(runtime, monkeypatch):
+def test_a_lead_done_at_the_handoff_completes_the_lead(runtime, monkeypatch):
     service, run, lead, clock = settled_lead(runtime, monkeypatch)
-    clock.advance(int(9.5 * WEEK))
+    clock.advance(10 * WEEK)
     settle_lead_done(service, run, lead)
     assert service.store.experiment(lead)["phase"] == "complete"
     assert not updates(service.store, lead)
@@ -298,13 +299,17 @@ def test_a_lead_completed_early_reopens_on_the_next_project_event(runtime, monke
     clock.advance(60)
     assert "Owner message to the run: Keep exploring." in follow_up_turn(store, lead)["input"]
 
-    # In the writing phase a completed lead stays complete and records nothing.
+    # A finished run stays finished for its own events, and still hears its owner.
     with store.tx() as db:
         db.execute("UPDATE experiments SET phase='complete' WHERE id=?", (lead,))
     clock.advance(int(9.5 * WEEK))
-    command(service, "message", text="Too late.")
+    monkeypatch.setattr("experimenttracker.paper.accepted", lambda db, run_id: True)
+    with store.tx() as db:
+        assert wakeups.project_update(store, db, run["id"], "review:1") is None
     assert store.experiment(lead)["phase"] == "complete"
-    assert len(updates(store, lead)) == 1
+    command(service, "message", text="One more correction.")
+    assert store.experiment(lead)["phase"] == "preparing"
+    assert len(updates(store, lead)) == 2
 
 
 def wake_lead(service, run, lead, clock):

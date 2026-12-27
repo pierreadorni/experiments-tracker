@@ -10,7 +10,7 @@ run decides its own direction.
 """
 
 import json
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import Field, model_validator
@@ -27,8 +27,10 @@ DOCUMENT = "strategy"
 # A new session needs news (a finished member, a phase boundary, an owner message,
 # a refused lead done) and at least MIN_INTERVAL since the last one, or a week.
 MIN_INTERVAL = 4 * 3600
-# Once exploration is closed a session reviews the draft, which needs time to change.
-WRITING_INTERVAL = 12 * 3600
+# Once exploration is closed a session reviews the draft: soon when the lead submits it,
+# and otherwise after enough time for it to change.
+REVIEW_INTERVAL = 2 * 3600
+WRITING_INTERVAL = 6 * 3600
 STRATEGY_PHASES = ("main_argument", "ablations", "writing")
 UNSETTLED = ("pending", "dispatching", "running")
 DEFAULT_EFFORT = "high"
@@ -49,6 +51,9 @@ class Direction(StrictModel):
     rank: int = Field(ge=1, le=20)
 
 
+Blocker = Annotated[str, Field(min_length=1, max_length=500)]
+
+
 class StrategyNote(StrictModel):
     schema_version: Literal[1] = 1
     note: str = Field(min_length=1, max_length=40000)
@@ -59,6 +64,8 @@ class StrategyNote(StrictModel):
     directions: list[Direction] = Field(default_factory=list, max_length=12)
     first_brief: str = Field(default="", max_length=4000)
     paper_plan: str = Field(default="", max_length=6000)
+    paper_verdict: Literal["not_reviewed", "major_revision", "ready"] = "not_reviewed"
+    paper_blockers: list[Blocker] = Field(default_factory=list, max_length=6)
     owner_questions: list[str] = Field(default_factory=list, max_length=3)
 
     @model_validator(mode="after")
@@ -68,6 +75,8 @@ class StrategyNote(StrictModel):
                 raise ValueError("converge needs a paper plan")
         elif not self.directions or not self.first_brief.strip():
             raise ValueError("a run that keeps exploring needs directions and a first brief")
+        if (self.paper_verdict == "major_revision") != bool(self.paper_blockers):
+            raise ValueError("a major revision names its blocking points, and no other verdict has any")
         return self
 
 
@@ -90,7 +99,7 @@ Negative and null results are evidence, not failure. A project that started as "
 
 The run is autonomous: your decision is acted on without the owner's review. Ask the owner only for what only the owner can provide, such as access to data, models or compute; never ask the owner to choose a direction.
 
-Work from this document alone. Do not run commands, open files or browse. Use your own knowledge of the literature; cite a paper only when you are confident it exists, and mark any recollection you are unsure of as uncertain.
+Work from this document and the attached page images alone. Do not run commands, open files or browse. Use your own knowledge of the literature; cite a paper only when you are confident it exists, and mark any recollection you are unsure of as uncertain.
 """
 
 TASK = """YOUR TASK
@@ -117,7 +126,7 @@ Answer concretely, in a few sentences each:
 {paper}
 {decide}
 
-Then fill the structured fields: `claim`, the claim the paper would make today, and `biggest_weakness`, the strongest reason a reviewer would reject it, each one or two plain sentences for an owner who has not followed the run (no experiment ids, no undefined terms); `decision`; `directions` (each with id, title, kind, probe_gpu_hours, probe_days and rank, matching section 4); `first_brief`, the brief for the first experiment as the Coordinator would hand it to an Experimenter (the question, the data and model, the comparison, the metric and what to report, in under 200 words); `paper_plan`, only when converging; and `owner_questions`, empty unless the run is blocked on something only the owner can provide.
+Then fill the structured fields: `claim`, the claim the paper would make today, and `biggest_weakness`, the strongest reason a reviewer would reject it, each one or two plain sentences for an owner who has not followed the run (no experiment ids, no undefined terms); `decision`; `directions` (each with id, title, kind, probe_gpu_hours, probe_days and rank, matching section 4); `first_brief`, the brief for the first experiment as the Coordinator would hand it to an Experimenter (the question, the data and model, the comparison, the metric and what to report, in under 200 words); `paper_plan`, only when converging; `paper_verdict` and `paper_blockers` as section 5 asks; and `owner_questions`, empty unless the run is blocked on something only the owner can provide.
 
 Keep the note under 2,500 words. Depth beats length.
 """
@@ -132,24 +141,31 @@ DIRECTIONS_CLOSE = (
     "paper will make. A new task or claim must beat the current one clearly enough to replace it in the "
     "time left; otherwise leave it as future work."
 )
-DIRECTIONS_WRITE = "Only checks the paper cannot be submitted without; none is a good answer."
+DIRECTIONS_WRITE = (
+    "Only checks, results or renderings the paper cannot be submitted without; none is a good answer when "
+    "the draft is complete."
+)
 
 PAPER = """### 5. The paper as a reviewer sees it
-Read the draft below as a sceptical reviewer for this venue. In a few sentences each:
+The pages of the newest compiled draft are attached as images, in order; the LaTeX source is below. Look at every page. Judge it as a demanding reviewer for this venue, and as the senior co-author whose name is on it. In a few sentences each:
 1. State its single claim in one sentence, and say whether the title, abstract and results all argue it. If it reads as a list of experiments, say so.
 2. Is the headline effect large enough to matter, measured on a baseline that works? Name any metric that would improve for a trivial reason, such as a method that merely predicts less or changes less, and say how to rule that out.
-3. Does it meet the venue's limits and conventions: length, figures, related work, template? If the limits are unknown, say that finding them comes first.
-4. Which of its results should be cut?
+3. Does it meet the venue's limits and conventions, and does it use the space the venue gives? Pages left empty usually mean a missing method description, comparison or illustration. If the limits are unknown, say that finding them comes first.
+4. Go through the figures and tables by number: can each be read at print size and understood from its caption, is it well drawn, and does it use colour consistently and safely for colour-blind readers? Then name what is missing. A paper about images normally shows some: the input, the effect and a failure. A comparison normally has a table with its baselines and uncertainty, and an unusual protocol a diagram. Ask only for what helps the argument.
+5. Could a reader from outside the project follow it and reproduce it? Name undefined terms, unexplained numbers and internal vocabulary.
+6. Which of its results should be cut?
+
+Then give `paper_verdict`. `ready` means that you would submit this exact version today: only small wording or layout corrections remain. `major_revision` means that something a reviewer would hold against it can still be fixed in the time left; `paper_blockers` then lists up to 6 such points, the most important first, each saying in one or two sentences what is wrong and what would resolve it, including any member experiment needed to compute or render it. Use `not_reviewed` only when there is no draft. A weakness that cannot be fixed before the deadline belongs in the paper's limitations, not among the blockers. When you gave blockers before, check each one first, and do not add minor points to keep the review open.
 """
 
 DECIDE_EXPLORE = """### 6. Decision
 Continue the current line, branch (keep the main line and run one or two scouting probes) or pivot. Exploration stays open until {opens}: `converge` is refused before then. A null result, a failed gate or a hard problem is a reason to change direction, never to stop. Rank what to run in the next 7 days within the open-experiment limit, and justify the ranking."""
 
 DECIDE_EITHER = """### 6. Decision
-Continue, branch, pivot, or converge. Converge closes exploration and turns the run to writing. The test is the calendar, not disappointment: compare the time left with the time needed to run and interpret one more experiment and then turn the draft into a submission. Keep exploring while the best remaining experiment could change the paper's claim or remove its worst weakness and still leave time to write; converge when it could not. Say how many days the draft in its present state needs. When you converge, `paper_plan` gives the Coordinator the claim, the sections with the results each one uses, the figures to make, and what to cut, within the venue's length."""
+Continue, branch, pivot, or converge. Converge closes exploration and turns the run to writing. The test is the calendar, not disappointment: compare the time left with the time needed to run and interpret one more experiment and then turn the draft into a submission. Keep exploring while the best remaining experiment could change the paper's claim or remove its worst weakness and still leave time to write; converge when it could not. Say how many days the draft in its present state needs. When you converge, `paper_plan` gives the Coordinator the claim, the sections with the results each one uses, the figures and tables to make, and what to cut, for the full length the venue allows."""
 
 DECIDE_WRITE = """### 6. Decision
-The run is in its writing phase, so the decision is `converge`. Judge the current draft against your last paper plan and give an updated `paper_plan`: the claim, the sections with the results each one uses, the figures to make, and what to cut, within the venue's length. Say what still blocks submission."""
+The run is in its writing phase, so the decision is `converge`. Judge the current draft against your last paper plan and give an updated `paper_plan`: the claim, the sections with the results each one uses, the figures and tables to make, and what to cut, for the full length the venue allows. Say what still blocks submission."""
 
 
 def task(policy, now, borrowed=0):
@@ -201,10 +217,22 @@ def _paper(db, run_id):
         return "\nPAPER DRAFT\nNo draft yet.\n"
     counted = paper.latest(db, run_id)
     lacks = "; ".join(paper.gaps(counted))
+    pages = len(paper.current_pages(db, run_id))
+    before = paper.review(db, run_id)
+    earlier = ""
+    if before and before["blockers"]:
+        earlier = f"Your blocking points for version {before['version']}:\n" + "".join(
+            f"- {text}\n" for text in before["blockers"]
+        )
     return (
         f"\nPAPER DRAFT (version {row['version']}; counted by the tracker: {paper.describe(counted)})\n"
         + (f"Still lacks or shows: {lacks}\n" if lacks else "")
-        + ("" if counted["compiled"] else "The tracker has not compiled this version.\n")
+        + (
+            f"Its {pages} pages are attached as images.\n"
+            if pages
+            else "No page images: judge the source, and count a paper that was never seen as not ready.\n"
+        )
+        + earlier
         + f"{_fit(row['content'], MAX_PAPER_BYTES)}\n"
     )
 
@@ -383,6 +411,28 @@ def latest(db, lead):
     ).fetchone()
 
 
+def _writing(db, run_id, run, policy, now):
+    borrowed = run["borrowed_percent"]
+    return closing(policy, now, borrowed) == "write" or autopilot_policy.converged(
+        db, run_id, policy, now, borrowed
+    )
+
+
+def _reviewed(db, run_id):
+    """Whether the newest paper version has a verdict; a run without a draft has nothing to review."""
+    if _document(db, run_id, "paper.tex") is None:
+        return True
+    verdict = paper.review(db, run_id)
+    return verdict is not None and verdict["current"]
+
+
+def awaiting_review(db, run_id, now=None):
+    """Whether the lead's ``done`` submits a paper version that no session has judged yet."""
+    now = clock.now() if now is None else now
+    run, policy = _run(db, run_id)
+    return run["status"] == "active" and _writing(db, run_id, run, policy, now) and not _reviewed(db, run_id)
+
+
 def due(db, run_id, now=None):
     """Why this run needs a Strategist session now, or ``None``."""
     now = clock.now() if now is None else now
@@ -406,10 +456,18 @@ def due(db, run_id, now=None):
     if last is None:
         return "first session"
     since = last["created_at"]
-    borrowed = run["borrowed_percent"]
-    writing = closing(policy, now, borrowed) == "write" or autopilot_policy.converged(
-        db, run_id, policy, now, borrowed
-    )
+    writing = _writing(db, run_id, run, policy, now)
+    if (
+        writing
+        and now - since >= REVIEW_INTERVAL
+        and not _reviewed(db, run_id)
+        and db.execute(
+            "SELECT 1 FROM events WHERE experiment_id=? AND kind='autopilot_lead_done_refused' "
+            "AND created_at>? LIMIT 1",
+            (lead, since),
+        ).fetchone()
+    ):
+        return "the lead submitted the paper for review"
     if now - since < (WRITING_INTERVAL if writing else MIN_INTERVAL):
         return None
     if last["state"] == "failed":
@@ -450,6 +508,16 @@ def due(db, run_id, now=None):
     return "weekly review" if now - since >= WEEK else None
 
 
+def _assignment(db, run_id, now):
+    """The prompt with the exact paper version and page images it asks to judge."""
+    draft = _document(db, run_id, "paper.tex")
+    return {
+        "prompt": prompt(db, run_id, now),
+        "paper_version": draft["version"] if draft else None,
+        "images": [str(path) for path in paper.current_pages(db, run_id)],
+    }
+
+
 def queue(store, db, run_id, reason, now=None):
     """Save one pending Strategist session with its exact prompt, model and effort."""
     now = clock.now() if now is None else now
@@ -462,7 +530,7 @@ def queue(store, db, run_id, reason, now=None):
         "asked_at": now,
         "model": policy.strategist_model,
         "effort": policy.strategist_reasoning_effort or DEFAULT_EFFORT,
-        "prompt": prompt(db, run_id, now),
+        **_assignment(db, run_id, now),
     }
     db.execute(
         "INSERT INTO agent_actions(id,experiment_id,phase,evidence_revision,state,input,created_at,updated_at) "
@@ -478,7 +546,7 @@ def refresh(db, action, now=None):
     """Rebuild an unsent session's prompt, so a held one never answers for an older state."""
     now = clock.now() if now is None else now
     saved = json.loads(action["input"])
-    saved.update(prompt=prompt(db, saved["run_id"], now), asked_at=now)
+    saved.update(asked_at=now, **_assignment(db, saved["run_id"], now))
     db.execute(
         "UPDATE agent_actions SET input=? WHERE id=? AND state='pending'", (encode(saved), action["id"])
     )

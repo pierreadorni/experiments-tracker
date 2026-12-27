@@ -80,7 +80,8 @@ def lead_run_id(contract):
 
 
 def lead_may_finish(db, run_id, now=None):
-    """A lead may end its run only in the writing phase, after the handoff, or once the run stopped."""
+    """A lead may end its run once its paper passed review in the writing phase, at the handoff,
+    or when the run stopped. The lead's own judgment that the paper is ready is not enough."""
     from .autopilot_models import AutopilotPolicy
 
     run = db.execute(
@@ -95,7 +96,7 @@ def lead_may_finish(db, run_id, now=None):
         clock.now() if now is None else now,
         run["borrowed_percent"],
     )
-    return schedule["handoff_due"] or schedule["phase"] == "writing"
+    return schedule["handoff_due"] or schedule["phase"] == "writing" and paper.accepted(db, run_id)
 
 
 def lead_brief(policy):
@@ -150,9 +151,13 @@ PHASE_GUIDANCE = {
         "strategy note's claim and paper plan, "
         "inside the venue limits in document 'guidelines'. Rewrite, do not append: leave out every "
         "result the argument does not need. It needs an introduction that motivates the claim, "
-        "related work, figures made from saved results, and limitations. After each publication, fix "
-        "what the paper line in the project status still lacks or shows. Run only correctness and "
-        "essential checks. End with done once the report and paper are ready for review."
+        "related work, a method a reader could reproduce, figures and tables made from saved results, "
+        "and limitations. Use the space the venue gives. When the work acts on images, show example "
+        "images with the effect and a failure. Delegate what needs data or computing, such as rendering "
+        "example images, to a member experiment with purpose analysis or essential_result; do not leave "
+        "it out because you cannot run it yourself. End a turn with done to submit the newest version "
+        "for review: a Strategist judges the rendered pages, and its blocking points come back to you. "
+        "The run ends when a review finds none left, or at the handoff."
     ),
 }
 PAPER_GUIDANCE = (
@@ -208,6 +213,13 @@ def lead_context(db, run_id, now=None):
         )
     if phase in ("ablations", "writing"):
         guidance += PAPER_GUIDANCE
+        verdict = paper.review(db, run_id)
+        if verdict and verdict["blockers"]:
+            guidance += (
+                f"The review of paper version {verdict['version']} found these blocking points. Resolve "
+                "each one, or say in the ledger why it is wrong:\n"
+                + "".join(f"{n}. {text}\n" for n, text in enumerate(verdict["blockers"], 1))
+            )
     guidance += LEDGER_GUIDANCE
     if ledger and len(ledger["content"]) > MAX_LEDGER:
         guidance += (
@@ -313,12 +325,13 @@ def update_line(db, run_id, source_id):
         "handoff": "Handoff deadline reached{}",
         "strategy": (
             "Strategist note version {} is ready: read it with project_status document='strategy', "
-            "then follow its decision and first brief or paper plan, or record in the ledger why not"
+            "then follow its decision, its first brief or paper plan and its blocking points for the paper, "
+            "or record in the ledger why not"
         ),
         "early_done": (
-            "Your turn {} ended with done, but the run continues until its writing phase "
-            "(see the calendar in project status). Treat the finished work as evidence and follow "
-            "this phase's guidance above"
+            "Your turn {} ended with done, but the run continues until its paper passes review in the "
+            "writing phase (see the calendar and the paper review in project status). Treat the "
+            "finished work as evidence and follow this phase's guidance above"
         ),
     }
     template = lines.get(kind)

@@ -48,7 +48,8 @@ LEAD_ROLE = (
     "Project updates in RECENT EVENTS name what changed; project_status has the details.\n"
     "Answer pending member questions with answer_experiment_question. Use approve_experiment_objective "
     "for authorized objectives. Ask the owner only for decisions that require their authority or input.\n"
-    "The run lasts until its writing phase and done is refused before then.\n"
+    "The run lasts until its paper passes review in the writing phase; done before then is refused, "
+    "or taken as a request to review the paper.\n"
 )
 
 DEFERRED_CHECKPOINT = "[saved notebook text is not copied into a follow-up turn]"

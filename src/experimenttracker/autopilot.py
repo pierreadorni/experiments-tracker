@@ -348,7 +348,8 @@ class Autopilot:
 
     def latest_paper(self, run_id):
         with self.store.lock:
-            return paper.latest(self.store.db, run_id)
+            latest = paper.latest(self.store.db, run_id)
+            return latest and {**latest, "review": paper.review(self.store.db, run_id)}
 
     def receipt(self, request_id, project_id, payload, author):
         prior = self.store.one("SELECT * FROM autopilot_requests WHERE request_id=?", (request_id,))
@@ -817,6 +818,8 @@ class Autopilot:
             "paper": counted,
             "still_lacks_or_shows": paper.gaps(counted),
             "page_images": [str(path) for path in paper.page_images(target)],
+            "readiness": "These counts find defects, not quality. Only the Strategist's review of the "
+            "rendered pages says whether the paper is ready.",
         }
 
     def invoke(self, action_id, name, arguments, *, built=None):

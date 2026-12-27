@@ -1166,6 +1166,7 @@ class Workflow:
                 saved["prompt"],
                 strategist.StrategyNote.model_json_schema(),
                 effort=saved["effort"],
+                images=saved.get("images", []),
             )
             with self.store.tx() as db:
                 expected = action_obligations.transition(

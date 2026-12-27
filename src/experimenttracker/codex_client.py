@@ -372,13 +372,17 @@ class CodexAgent:
         effort="low",
         project_workspace=None,
         additional_writable_roots=(),
+        images=(),
     ):
         self.active = (thread_id, None)
         result = await self.server.rpc(
             "turn/start",
             {
                 "threadId": thread_id,
-                "input": [{"type": "text", "text": prompt}],
+                "input": [
+                    {"type": "text", "text": prompt},
+                    *({"type": "localImage", "path": str(path), "detail": "high"} for path in images),
+                ],
                 "outputSchema": strict_output_schema(schema),
                 "effort": effort,
                 **({"cwd": str(project_workspace)} if project_workspace else {}),

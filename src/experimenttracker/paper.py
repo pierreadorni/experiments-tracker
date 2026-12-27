@@ -25,7 +25,6 @@ MAX_ERRORS = 8
 # The lead's tool call is cut at 120 seconds, so every step shares one shorter deadline.
 COMPILE_SECONDS = 90
 DPI = 130
-FEW_CITATIONS = 8
 PDF, SOURCE = "paper.pdf", "paper-source.zip"
 _MAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.tex")
 _BUILD_PRODUCTS = {
@@ -81,12 +80,14 @@ def describe(counted):
 
 
 def gaps(counted):
-    """What the draft visibly lacks, for a prompt; judgment of the content stays with the reader."""
+    """Defects that can be counted, for a prompt.
+
+    A count is a target as soon as it is a threshold, so whether there is enough of
+    something (citations, figures, text) is left to the review of the rendered pages.
+    """
     found = []
     if not counted["figures"]:
         found.append("no figures")
-    if counted["citations"] < FEW_CITATIONS:
-        found.append(f"only {counted['citations']} works cited")
     if counted["todos"]:
         found.append(f"{counted['todos']} TODO marks")
     return found + counted.get("problems", [])
@@ -117,6 +118,69 @@ def latest(db, run_id):
     }
 
 
+def current_pages(db, run_id):
+    """The page images of the newest version, or none when it was not compiled."""
+    row = db.execute(
+        "SELECT f.path FROM autopilot_documents d LEFT JOIN autopilot_files f "
+        "ON f.request_id=d.request_id AND f.run_id=d.run_id "
+        "WHERE d.run_id=? AND d.name='paper.tex' ORDER BY d.version DESC LIMIT 1",
+        (run_id,),
+    ).fetchone()
+    return page_images(Path(row["path"]).parent) if row and row["path"] else []
+
+
+def review(db, run_id):
+    """The Strategist's newest verdict on a paper version, or ``None``.
+
+    ``current`` says whether it judged the newest version, so an edit made after a review
+    is never covered by it.
+    """
+    from . import autopilot_policy
+
+    row = db.execute(
+        "SELECT json_extract(input,'$.paper_version') AS version,result FROM agent_actions "
+        "WHERE experiment_id=? AND phase='strategist' AND state='completed' "
+        "AND json_extract(input,'$.paper_version') IS NOT NULL "
+        "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+        (autopilot_policy.lead_id(run_id),),
+    ).fetchone()
+    if row is None:
+        return None
+    note = json.loads(row["result"] or "{}")
+    newest = db.execute(
+        "SELECT MAX(version) AS version FROM autopilot_documents WHERE run_id=? AND name='paper.tex'",
+        (run_id,),
+    ).fetchone()["version"]
+    return {
+        "version": row["version"],
+        "current": row["version"] == newest,
+        "verdict": note.get("paper_verdict", "not_reviewed"),
+        "blockers": note.get("paper_blockers", []),
+    }
+
+
+def accepted(db, run_id):
+    """Whether a review of the newest version found nothing that blocks submission."""
+    verdict = review(db, run_id)
+    return verdict is not None and verdict["current"] and verdict["verdict"] == "ready"
+
+
+def review_line(db, run_id):
+    verdict = review(db, run_id)
+    if verdict is None:
+        return "Paper review: none yet; end a turn with done to ask for one"
+    text = f"Paper review: version {verdict['version']} is " + (
+        "ready for submission"
+        if verdict["verdict"] == "ready"
+        else f"not ready, {len(verdict['blockers'])} blocking points"
+        if verdict["verdict"] == "major_revision"
+        else "not judged"
+    )
+    if not verdict["current"]:
+        text += "; the newest version is not reviewed yet, end a turn with done to ask for it"
+    return text
+
+
 def status_line(db, run_id):
     """The paper's counted state for the lead's and the Strategist's project status."""
     paper = latest(db, run_id)
@@ -126,7 +190,9 @@ def status_line(db, run_id):
     if not paper["compiled"]:
         line += "; never compiled by the tracker, publish its folder with publish_paper"
     missing = gaps(paper)
-    return line + ("\nPaper still lacks or shows: " + "; ".join(missing) if missing else "")
+    if missing:
+        line += "\nPaper still lacks or shows: " + "; ".join(missing)
+    return line + "\n" + review_line(db, run_id)
 
 
 def _uncommented(text):
